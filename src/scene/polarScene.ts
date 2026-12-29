@@ -20,9 +20,21 @@ import {
 import {
   buildLandsBeyondGroup,
   getLandsBeyondFeatureCamera,
+  polarToXZ,
   sampleOuterWorldTerrain,
   type BuiltLandsBeyond,
 } from './landsBeyondScene';
+import {
+  AE_LABELS,
+  AE_RETURN_PORTALS,
+  R_AE,
+  aeLatLonToXZ,
+} from '../data/aeWorldData';
+import {
+  buildAeWorldGroup,
+  createFlipPortalMaterial,
+  type AeWorldBuilt,
+} from './aeWorldScene';
 import {
   OUTER_WORLD_CONFIG,
   getLandsBeyondLabels,
@@ -40,11 +52,15 @@ import {
   questAudio,
   type BuiltRelicMission,
 } from './relicMissionScene';
+import { AdventureSceneController } from './adventureScene';
+import type { UpgradeKey } from '../data/adventureData';
 import type {
+  AdventureHudState,
   CameraPreset,
   LightingPreset,
   LiveCameraMode,
   ProbeReading,
+  ProjectedEnemyReticle,
   SceneConfig,
   SelectedFeature,
   StationWeather,
@@ -110,6 +126,9 @@ export interface PolarSceneCallbacks {
   onVehicleCameraCancelled?: () => void;
   onWildlifeIncident?: (incident: WildlifeIncident) => void;
   onSelectLandsBeyond?: (featureId: string) => void;
+  onDiskSideChange?: (side: 'south' | 'north') => void;
+  onAeOrbitalTick?: (utcHour: number) => void;
+  onAdventureTelemetry?: (hud: AdventureHudState, reticles: ProjectedEnemyReticle[]) => void;
   onContextLost?: () => void;
 }
 
@@ -181,8 +200,39 @@ export class PolarSceneController {
   private readonly africaGroup: THREE.Group;
   private readonly landsBeyondBuilt: BuiltLandsBeyond;
   private readonly relicMission: BuiltRelicMission;
+  private readonly adventure: AdventureSceneController;
+  private lastAdvEmitTs = 0;
   private rupesTreeMode = false;
   private showSecondDome = true;
+  private readonly flipPivot: THREE.Group;
+  private readonly southWorldGroup: THREE.Group;
+  private readonly northWorldGroup: THREE.Group;
+  private readonly aeWorldBuilt: AeWorldBuilt;
+  private readonly southFlipPortals: Array<{
+    id: string;
+    label: string;
+    x: number;
+    z: number;
+    color: string;
+    targetAePortalId: string;
+    group: THREE.Group;
+    mat: THREE.ShaderMaterial;
+    rings: THREE.Mesh[];
+  }> = [];
+  private readonly southPortalClickables: THREE.Object3D[] = [];
+  private diskSide: 'south' | 'north' = 'south';
+  private flipProgress = 0; // 0 = south (+Y), 1 = north AE (+Y)
+  private flipTarget: 0 | 1 = 0;
+  private isFlipping = false;
+  private pendingFlipSpawn: { side: 'south' | 'north'; x: number; z: number } | null = null;
+  private portalCooldownSec = 0;
+  private aeDayOfYear = 172;
+  private aeUtcHour = 12;
+  private aeShowTerminator = true;
+  private aeShowSunMoon = true;
+  private aePlaySun = true;
+  private lastAeEmitTs = 0;
+
   private readonly terminatorRig: PolarTerminatorRig;
 
   // Expedition Vehicle Fleet (Snowcat + Twin Otter)
@@ -277,6 +327,7 @@ export class PolarSceneController {
     z: number;
     isAfrica?: boolean;
     isLandsBeyond?: boolean;
+    isAeWorld?: boolean;
     elevY?: number;
   }> = [];
   private readonly stationProjCache: Array<{
@@ -394,6 +445,24 @@ export class PolarSceneController {
 
     this.addStarfield();
 
+    // Dual-sided flip pivot: South Polar Atlas on +Y (rotX = 0), North-Polar AE Plane on opposite side (rotX = PI)
+    this.flipPivot = new THREE.Group();
+    this.flipPivot.name = 'disk-flip-pivot';
+    this.scene.add(this.flipPivot);
+
+    this.southWorldGroup = new THREE.Group();
+    this.southWorldGroup.name = 'south-world-group';
+    this.flipPivot.add(this.southWorldGroup);
+
+    this.northWorldGroup = new THREE.Group();
+    this.northWorldGroup.name = 'north-world-group';
+    this.northWorldGroup.rotation.x = Math.PI;
+    this.northWorldGroup.visible = false;
+    this.flipPivot.add(this.northWorldGroup);
+
+    this.aeWorldBuilt = buildAeWorldGroup(this.maxAnisotropy);
+    this.northWorldGroup.add(this.aeWorldBuilt.group);
+
     const shadowTex = createContactShadowTexture();
     const shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(R_DISC * 2.95, R_DISC * 2.95),
@@ -406,7 +475,7 @@ export class PolarSceneController {
     );
     shadowPlane.rotation.x = -Math.PI / 2;
     shadowPlane.position.y = -2.14;
-    this.scene.add(shadowPlane);
+    this.southWorldGroup.add(shadowPlane);
 
     // High-resolution cached terrain grid (360x360)
     this.grid = buildTerrainGrid();
@@ -417,14 +486,14 @@ export class PolarSceneController {
 
     // Machined titanium & brass azimuthal instrument bezel
     const dialTex = createBezelDialTexture(this.maxAnisotropy);
-    this.scene.add(buildInstrumentBezel(dialTex));
+    this.southWorldGroup.add(buildInstrumentBezel(dialTex));
 
     // Southern Africa & Madagascar outer orientation context
     this.africaGroup = buildAfricaContextGroup(this.maxAnisotropy);
-    this.scene.add(this.africaGroup);
+    this.southWorldGroup.add(this.africaGroup);
 
     this.landsBeyondBuilt = buildLandsBeyondGroup(this.maxAnisotropy);
-    this.scene.add(this.landsBeyondBuilt.group);
+    this.southWorldGroup.add(this.landsBeyondBuilt.group);
     if (initialConfig.layers.landsBeyond && this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.density = 0.0038;
       this.africaGroup.visible = false;
@@ -432,7 +501,7 @@ export class PolarSceneController {
 
     // Polar Day / Night Solar Terminator & Sun/Moon Azimuth Ring
     this.terminatorRig = buildPolarTerminatorRig();
-    this.scene.add(this.terminatorRig.group);
+    this.southWorldGroup.add(this.terminatorRig.group);
 
     // Layer 1: Bedrock & Bathymetry floor with geological strata normal map
     this.bedrockGroup = new THREE.Group();
@@ -465,7 +534,7 @@ export class PolarSceneController {
     this.bedrockWireMesh.visible = false;
     this.bedrockWireMesh.name = 'bedrock-wireframe';
     this.bedrockGroup.add(this.bedrockWireMesh);
-    this.scene.add(this.bedrockGroup);
+    this.southWorldGroup.add(this.bedrockGroup);
 
     // Layer 2: Translucent Ocean surface
     this.oceanMat = new THREE.MeshPhysicalMaterial({
@@ -481,7 +550,7 @@ export class PolarSceneController {
     this.oceanMesh = new THREE.Mesh(new THREE.CircleGeometry(R_DISC - 0.01, 128), this.oceanMat);
     this.oceanMesh.rotation.x = -Math.PI / 2;
     this.oceanMesh.position.y = 0.035;
-    this.scene.add(this.oceanMesh);
+    this.southWorldGroup.add(this.oceanMesh);
 
     // Layer 3: Grounded Ice Sheet & Topography with sastrugi / alpine normal map
     this.iceGroup = new THREE.Group();
@@ -516,7 +585,7 @@ export class PolarSceneController {
     this.iceWireMesh.visible = false;
     this.iceWireMesh.name = 'ice-sheet-wireframe';
     this.iceGroup.add(this.iceWireMesh);
-    this.scene.add(this.iceGroup);
+    this.southWorldGroup.add(this.iceGroup);
 
     // Layer 4: Seasonal Sea Ice Extent
     const seaIceGeo = new THREE.CircleGeometry(R_DISC - 0.02, 128);
@@ -554,7 +623,7 @@ export class PolarSceneController {
     this.bedrockGroup.add(this.tectonicsGroup);
 
     this.transectGroup = buildTransectPlane();
-    this.scene.add(this.transectGroup);
+    this.southWorldGroup.add(this.transectGroup);
 
     // Composite Feature Markers
     const markers = buildFeatureMarkers();
@@ -574,16 +643,16 @@ export class PolarSceneController {
 
     // Atmospheric & Oceanic Flow Systems
     this.currentSystem = new CurrentFlowSystem();
-    this.scene.add(this.currentSystem.group);
+    this.southWorldGroup.add(this.currentSystem.group);
 
     this.windSystem = new WindStreamSystem();
-    this.scene.add(this.windSystem.object);
+    this.southWorldGroup.add(this.windSystem.object);
 
     this.snowSystem = new SnowWeatherSystem();
     this.scene.add(this.snowSystem.object);
 
     this.isobarsGroup = buildIsobarRingGroup();
-    this.scene.add(this.isobarsGroup);
+    this.southWorldGroup.add(this.isobarsGroup);
 
     const cloudTex = createCloudDeckTexture();
     this.cloudMat = new THREE.MeshBasicMaterial({
@@ -597,12 +666,12 @@ export class PolarSceneController {
     this.cloudMesh.rotation.x = -Math.PI / 2;
     this.cloudMesh.position.y = 1.65;
     this.cloudMesh.renderOrder = 8;
-    this.scene.add(this.cloudMesh);
+    this.southWorldGroup.add(this.cloudMesh);
 
     const aurora = buildAuroraCurtain();
     this.auroraMesh = aurora.mesh;
     this.auroraMat = aurora.material;
-    this.scene.add(this.auroraMesh);
+    this.southWorldGroup.add(this.auroraMesh);
 
     this.probeReticle = this.buildProbeReticle();
     this.probeReticle.visible = false;
@@ -642,7 +711,7 @@ export class PolarSceneController {
       return { id: s.id, name: s.name, x: cx, z: cz, lat: s.lat, lon: s.lon, cooldown: 0 };
     });
     this.penguinHuddleGroup.visible = false;
-    this.scene.add(this.penguinHuddleGroup);
+    this.southWorldGroup.add(this.penguinHuddleGroup);
 
     this.vehicleX = UNION_GLACIER_X;
     this.vehicleZ = UNION_GLACIER_Z;
@@ -650,7 +719,108 @@ export class PolarSceneController {
 
     this.relicMission = buildRelicMissionGroup();
     this.relicMission.group.visible = false;
-    this.scene.add(this.relicMission.group);
+    this.southWorldGroup.add(this.relicMission.group);
+
+    this.adventure = new AdventureSceneController();
+    this.southWorldGroup.add(this.adventure.southGroup);
+    this.northWorldGroup.add(this.adventure.northGroup);
+    this.scene.add(this.adventure.getFxGroup());
+
+    // 3 glowing South-side Dimensional Flip Portals to reach the North-Polar AE plane
+    const [hypX, hypZ] = polarToXZ(180, OUTER_WORLD_CONFIG.terrainInnerR + 2.4);
+    const [capeX, capeZ] = polarToXZ(22, OUTER_WORLD_CONFIG.terrainInnerR + 1.9);
+    const portalDefs = [
+      {
+        id: 'south-portal-union',
+        label: 'Union Glacier Rift',
+        x: UNION_GLACIER_X - 1.55,
+        z: UNION_GLACIER_Z + 1.15,
+        color: '#34d399',
+        targetAePortalId: 'ae-portal-peninsula',
+      },
+      {
+        id: 'south-portal-hyperborea',
+        label: 'Hyperborea Rift',
+        x: hypX,
+        z: hypZ,
+        color: '#38bdf8',
+        targetAePortalId: 'ae-portal-north',
+      },
+      {
+        id: 'south-portal-cape',
+        label: 'Cape Rift',
+        x: capeX,
+        z: capeZ,
+        color: '#f59e0b',
+        targetAePortalId: 'ae-portal-africa',
+      },
+    ];
+    for (const def of portalDefs) {
+      const surfY = this.getSurfaceWorldY(def.x, def.z).y;
+      const pGroup = new THREE.Group();
+      pGroup.position.set(def.x, surfY + 0.04, def.z);
+      pGroup.userData.southPortalId = def.id;
+
+      const mat = createFlipPortalMaterial(def.color);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.62, 36), mat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.userData.southPortalId = def.id;
+      pGroup.add(disc);
+      this.southPortalClickables.push(disc);
+
+      const outerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.66, 0.05, 10, 44),
+        new THREE.MeshStandardMaterial({
+          color: def.color,
+          emissive: def.color,
+          emissiveIntensity: 1.35,
+          metalness: 0.72,
+          roughness: 0.2,
+        })
+      );
+      outerRing.rotation.x = Math.PI / 2;
+      outerRing.position.y = 0.07;
+      outerRing.userData.southPortalId = def.id;
+      pGroup.add(outerRing);
+      this.southPortalClickables.push(outerRing);
+
+      const archRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.58, 0.036, 10, 36),
+        new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          emissive: def.color,
+          emissiveIntensity: 1.15,
+          metalness: 0.65,
+          roughness: 0.25,
+        })
+      );
+      archRing.position.y = 0.58;
+      archRing.userData.southPortalId = def.id;
+      pGroup.add(archRing);
+      this.southPortalClickables.push(archRing);
+
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.15, 0.36, 3.1, 18, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: def.color,
+          transparent: true,
+          opacity: 0.22,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        })
+      );
+      beam.position.y = 1.6;
+      pGroup.add(beam);
+
+      this.southWorldGroup.add(pGroup);
+      this.southFlipPortals.push({
+        ...def,
+        group: pGroup,
+        mat,
+        rings: [outerRing, archRing],
+      });
+    }
 
     // Pre-cache projected label coordinates (Antarctica + Southern Africa)
     for (const pl of PLACE_LABELS) {
@@ -672,6 +842,16 @@ export class PolarSceneController {
         elevY: lb.y,
       });
       this.projectedPlaces.push({ id: lb.id, x: 0, y: 0, visible: false });
+    }
+    for (const al of AE_LABELS) {
+      this.placeProjCache.push({
+        id: al.id,
+        x: al.x,
+        z: al.z,
+        isAeWorld: true,
+        elevY: al.elevM,
+      });
+      this.projectedPlaces.push({ id: al.id, x: 0, y: 0, visible: false });
     }
     const TIER1_IDS = new Set([
       'south-pole',
@@ -1255,6 +1435,16 @@ export class PolarSceneController {
     elevM: number;
     outerRegionName: string | null;
   } {
+    if (this.diskSide === 'north') {
+      const ae = this.aeWorldBuilt.sampleHeight(x, z);
+      return {
+        y: ae.worldY,
+        zone: ae.isOcean ? 'Ocean' : ae.elevM > 3200 ? 'Alpine Peaks' : 'Continent',
+        elevM: Math.round(ae.elevM),
+        outerRegionName: ae.isOcean ? 'World Ocean (AE)' : 'North AE Plane',
+      };
+    }
+
     const r = Math.hypot(x, z);
     if (this.config.layers.landsBeyond && r > R_DISC) {
       if (r < OUTER_WORLD_CONFIG.terrainInnerR - 0.2) {
@@ -1477,10 +1667,11 @@ export class PolarSceneController {
     const throttleInput =
       Math.abs(this.vehicleAnalog.throttle) > 0.04 ? this.vehicleAnalog.throttle : keyThrottle;
 
-    // Fast, responsive expedition pace so exploring the full outer world ring feels exhilarating
-    const baseMax = isAir ? (k.boost ? 2.1 : 1.15) : k.boost ? 1.18 : 0.62;
+    // Fast, responsive expedition pace scaled by Turbo Engine upgrade in Adventure Mode
+    const engineMult = this.adventure.getEngineMultiplier();
+    const baseMax = (isAir ? (k.boost ? 2.1 : 1.15) : k.boost ? 1.18 : 0.62) * engineMult;
     const maxSpeed = baseMax * turboMult;
-    const accel = (isAir ? 2.4 : 1.65) * turboMult;
+    const accel = (isAir ? 2.4 : 1.65) * turboMult * engineMult;
     const drag = isAir ? 1.25 : 3.2;
 
     if (throttleInput !== 0) {
@@ -1504,9 +1695,12 @@ export class PolarSceneController {
     const nextX = this.vehicleX + Math.sin(this.vehicleYaw) * this.vehicleSpeed * dt;
     const nextZ = this.vehicleZ + Math.cos(this.vehicleYaw) * this.vehicleSpeed * dt;
     const r = Math.hypot(nextX, nextZ);
-    const maxR = this.config.layers.landsBeyond
-      ? OUTER_WORLD_CONFIG.absoluteZeroR + 0.85
-      : R_DISC - 0.32;
+    const maxR =
+      this.diskSide === 'north'
+        ? R_AE - 0.35
+        : this.config.layers.landsBeyond
+          ? OUTER_WORLD_CONFIG.absoluteZeroR + 0.85
+          : R_DISC - 0.32;
     if (r > maxR) {
       const s = maxR / r;
       this.vehicleX = nextX * s;
@@ -1564,7 +1758,11 @@ export class PolarSceneController {
       this.snowcatRig.beaconMat.emissiveIntensity = Math.sin(this.simTime * 8.0) > 0.25 ? 2.4 : 0.35;
       const glowMat = this.snowcatRig.headlightGlow.material as THREE.MeshBasicMaterial;
       glowMat.opacity =
-        this.config.lighting === 'polar-night' || this.config.lighting === 'golden-rim' ? 0.3 : 0.14;
+        this.config.lighting === 'polar-night'
+          ? 0.16
+          : this.config.lighting === 'golden-rim'
+            ? 0.06
+            : 0.0;
     }
 
     this.vehicleGroup.rotation.order = 'YXZ';
@@ -1635,8 +1833,31 @@ export class PolarSceneController {
     this.nearestPenguinDistM =
       minPengWorldDist < 1.25 ? Math.max(1, Math.round(minPengWorldDist * 42)) : null;
 
-    // Check Relic Run pickups, Turbo Gates, and Union Glacier delivery
-    if (this.config.layers.landsBeyond && (this.missionActive || this.vehicleActive)) {
+    // Check dimensional flip portals on both sides of the disk
+    if (this.portalCooldownSec > 0) {
+      this.portalCooldownSec = Math.max(0, this.portalCooldownSec - dt);
+    } else if (!this.isFlipping) {
+      if (this.diskSide === 'south') {
+        for (let i = 0; i < this.southFlipPortals.length; i++) {
+          const p = this.southFlipPortals[i];
+          if (Math.hypot(p.x - this.vehicleX, p.z - this.vehicleZ) < 0.72) {
+            this.triggerFlip('north', p.targetAePortalId);
+            return;
+          }
+        }
+      } else {
+        for (let i = 0; i < AE_RETURN_PORTALS.length; i++) {
+          const p = AE_RETURN_PORTALS[i];
+          if (Math.hypot(p.x - this.vehicleX, p.z - this.vehicleZ) < 0.8) {
+            this.triggerFlip('south');
+            return;
+          }
+        }
+      }
+    }
+
+    // Check Relic Run pickups, Turbo Gates, and Union Glacier delivery (South side only)
+    if (this.diskSide === 'south' && this.config.layers.landsBeyond && (this.missionActive || this.vehicleActive)) {
       const homeSurf = this.getSurfaceWorldY(UNION_GLACIER_X, UNION_GLACIER_Z);
       this.relicMission.updateHomeHeight(homeSurf.y + 0.03);
       this.relicMission.setHomeBeaconActive(this.carryingRelicIds.size > 0);
@@ -1787,6 +2008,13 @@ export class PolarSceneController {
     this.raycaster.layers.set(0);
     this.raycaster.setFromCamera(_vec2, this.camera);
 
+    if (this.diskSide === 'north') {
+      this.probeReticle.visible = false;
+      this.renderer.domElement.style.cursor = 'grab';
+      this.callbacks.onHoverProbe(null);
+      return;
+    }
+
     const pickTarget =
       this.config.baseMode === 'bedrock' && this.config.explodeAmount < 0.08
         ? this.bedrockGroup.children[0]
@@ -1818,6 +2046,24 @@ export class PolarSceneController {
     const rect = this.renderer.domElement.getBoundingClientRect();
     _vec2.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
     _vec2.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+    // Check portal clicks first on whichever side is active
+    this.raycaster.layers.set(0);
+    this.raycaster.setFromCamera(_vec2, this.camera);
+    if (this.diskSide === 'north') {
+      const pHits = this.raycaster.intersectObjects(this.aeWorldBuilt.clickableMeshes, false);
+      if (pHits.length > 0) {
+        this.triggerFlip('south');
+      }
+      return;
+    }
+    const spHits = this.raycaster.intersectObjects(this.southPortalClickables, false);
+    if (spHits.length > 0) {
+      const spId = spHits[0].object.userData?.southPortalId as string | undefined;
+      const found = this.southFlipPortals.find((p) => p.id === spId);
+      this.triggerFlip('north', found?.targetAePortalId);
+      return;
+    }
 
     this.raycaster.layers.set(1);
     this.raycaster.setFromCamera(_vec2, this.camera);
@@ -1955,14 +2201,33 @@ export class PolarSceneController {
     if (!this.callbacks.onLabelsProject) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const showPlaces = this.config.layers.labels;
-    const showStations = this.config.layers.stationLabels && this.config.layers.stations;
+    const showAe = this.diskSide === 'north' && !this.isFlipping;
+    const showPlaces = this.config.layers.labels && !showAe && !this.isFlipping;
+    const showStations = this.config.layers.stationLabels && this.config.layers.stations && !showAe && !this.isFlipping;
     const ex = this.config.verticalExaggeration;
     const lift = this.explodeCurrent * 2.15;
 
     for (let i = 0; i < this.placeProjCache.length; i++) {
       const item = this.placeProjCache[i];
       const out = this.projectedPlaces[i];
+      if (item.isAeWorld) {
+        if (!showAe) {
+          out.visible = false;
+          continue;
+        }
+        const ly = Math.max(0.18, (item.elevY ?? 300) * 0.00018) + 0.16;
+        const lDist = this.camera.position.distanceTo(_vec3.set(item.x, ly, item.z));
+        if (lDist > 42.0) {
+          out.visible = false;
+          continue;
+        }
+        _proj.set(item.x, ly, item.z);
+        _proj.project(this.camera);
+        out.visible = _proj.z >= -1 && _proj.z <= 1 && Math.abs(_proj.x) <= 1.03 && Math.abs(_proj.y) <= 1.03;
+        out.x = (_proj.x * 0.5 + 0.5) * w;
+        out.y = (-_proj.y * 0.5 + 0.5) * h;
+        continue;
+      }
       if (item.isLandsBeyond) {
         if (!showPlaces || !this.config.layers.landsBeyond) {
           out.visible = false;
@@ -2011,7 +2276,7 @@ export class PolarSceneController {
 
     // Pass 1: Selected station always wins and reserves space first
     let selectedIdx = -1;
-    if (this.selectedFeature?.kind === 'station') {
+    if (!showAe && this.selectedFeature?.kind === 'station') {
       selectedIdx = this.stationProjCache.findIndex((s) => s.id === this.selectedFeature?.id);
     }
 
@@ -2141,7 +2406,109 @@ export class PolarSceneController {
     if (this.config.layers.currents) {
       this.currentSystem.update(this.simTime);
     }
-    if (this.config.layers.landsBeyond) {
+    // Animate 180-degree physical disk flip
+    if (this.isFlipping) {
+      const speed = 1 / 1.35;
+      if (this.flipProgress < this.flipTarget) {
+        this.flipProgress = Math.min(this.flipTarget, this.flipProgress + dt * speed);
+      } else {
+        this.flipProgress = Math.max(this.flipTarget, this.flipProgress - dt * speed);
+      }
+      // Smooth cubic ease-in-out
+      const t = this.flipProgress;
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      this.flipPivot.rotation.x = eased * Math.PI;
+      this.southWorldGroup.visible = true;
+      this.northWorldGroup.visible = true;
+
+      // Hide vehicle briefly while disk spins through edge-on
+      if (this.vehicleActive) {
+        this.vehicleGroup.visible = t < 0.14 || t > 0.86;
+      }
+
+      // Pull camera back dramatically so the player watches the full 3D disk rotate
+      _camGoal.set(0, 14.5, 36.5);
+      _tgtGoal.set(0, 0, 0);
+      this.camera.position.lerp(_camGoal, 1 - Math.exp(-5.0 * dt));
+      this.controls.target.lerp(_tgtGoal, 1 - Math.exp(-5.0 * dt));
+
+      // At midpoint swap active side coordinates & spawn vehicle cleanly
+      const nextSide: 'south' | 'north' = this.flipTarget === 1 ? 'north' : 'south';
+      if (
+        (this.flipTarget === 1 && t >= 0.5 && this.diskSide !== 'north') ||
+        (this.flipTarget === 0 && t <= 0.5 && this.diskSide !== 'south')
+      ) {
+        this.diskSide = nextSide;
+        this.portalCooldownSec = 3.2;
+        if (this.pendingFlipSpawn) {
+          this.vehicleX = this.pendingFlipSpawn.x;
+          this.vehicleZ = this.pendingFlipSpawn.z;
+          this.vehicleSpeed = 0;
+          this.pendingFlipSpawn = null;
+        }
+        this.callbacks.onDiskSideChange?.(nextSide);
+      }
+
+      if (this.flipProgress === this.flipTarget) {
+        this.isFlipping = false;
+        this.southWorldGroup.visible = this.diskSide === 'south';
+        this.northWorldGroup.visible = this.diskSide === 'north';
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.density =
+            this.diskSide === 'north'
+              ? 0.0042
+              : this.config.layers.landsBeyond
+                ? 0.0038
+                : 0.011;
+        }
+        if (this.vehicleActive) {
+          this.vehicleGroup.visible = this.vehicleCamMode !== 'fpv';
+          this.config.liveCamera = 'vehicle-chase';
+        } else if (this.diskSide === 'north') {
+          this.camGoalPos = new THREE.Vector3(-4, 22, 26);
+          this.camGoalTarget = new THREE.Vector3(0, 0.2, 0);
+        } else {
+          const preset = this.config.layers.landsBeyond
+            ? CAMERA_PRESETS['lands-beyond']
+            : CAMERA_PRESETS.oblique;
+          this.camGoalPos = new THREE.Vector3(...preset.pos);
+          this.camGoalTarget = new THREE.Vector3(...preset.target);
+        }
+      }
+    }
+
+    // Animate South-side dimensional portals
+    if (this.southWorldGroup.visible) {
+      for (let i = 0; i < this.southFlipPortals.length; i++) {
+        const p = this.southFlipPortals[i];
+        p.mat.uniforms.uTime.value = this.simTime + i * 1.3;
+        p.rings[0].rotation.z = this.simTime * 0.52;
+        p.rings[1].rotation.y = this.simTime * 0.88;
+        const surfY = this.getSurfaceWorldY(p.x, p.z).y;
+        p.group.position.y = surfY + 0.04;
+      }
+    }
+
+    // Update North-Polar AE world & circling Sun/Moon
+    if (this.northWorldGroup.visible) {
+      if (this.aePlaySun) {
+        this.aeUtcHour = (this.aeUtcHour + dt * 1.4) % 24;
+        if (now - this.lastAeEmitTs > 180) {
+          this.lastAeEmitTs = now;
+          this.callbacks.onAeOrbitalTick?.(this.aeUtcHour);
+        }
+      }
+      this.aeWorldBuilt.update(
+        this.simTime,
+        dt,
+        this.aeDayOfYear,
+        this.aeUtcHour,
+        this.aeShowTerminator,
+        this.aeShowSunMoon
+      );
+    }
+
+    if (this.config.layers.landsBeyond && this.southWorldGroup.visible) {
       this.landsBeyondBuilt.update(this.simTime, dt, this.rupesTreeMode, this.showSecondDome);
       if (this.relicMission.group.visible) {
         this.relicMission.update(this.simTime, dt);
@@ -2269,14 +2636,61 @@ export class PolarSceneController {
       }
     }
 
-    this.updateVehicle(dt);
+    if (!this.isFlipping) {
+      this.updateVehicle(dt);
+    }
 
-    // Live blowing snow crystals when flying low, in station cam, or driving
+    if (this.adventure.isActive() && !this.isFlipping) {
+      const headingDeg =
+        ((Math.atan2(Math.sin(this.vehicleYaw), -Math.cos(this.vehicleYaw)) * 180) / Math.PI +
+          360) %
+        360;
+      const out = this.adventure.step({
+        dt,
+        timeSec: this.simTime,
+        activeSide: this.diskSide,
+        vehiclePos: this.vehicleGroup.position,
+        vehicleYaw: this.vehicleYaw,
+        vehicleHeadingDeg: headingDeg,
+        isAircraft: this.vehicleKind === 'twin-otter' && this.aircraftAlt > 0.08,
+        sampleSurfaceY: (side, sx, sz) => {
+          if (side === 'north') {
+            return this.aeWorldBuilt.sampleHeight(sx, sz).worldY;
+          }
+          const prevSide = this.diskSide;
+          this.diskSide = 'south';
+          const y = this.getSurfaceWorldY(sx, sz).y;
+          this.diskSide = prevSide;
+          return y;
+        },
+        camera: this.camera,
+        viewW: this.container.clientWidth || window.innerWidth,
+        viewH: this.container.clientHeight || window.innerHeight,
+      });
+      if (out.respawnAtBase) {
+        if (this.diskSide === 'south') {
+          this.vehicleX = UNION_GLACIER_X;
+          this.vehicleZ = UNION_GLACIER_Z;
+        } else {
+          this.vehicleX = 0.8;
+          this.vehicleZ = 0.8;
+        }
+        this.vehicleSpeed = 0;
+      }
+      if (now - this.lastAdvEmitTs > 75) {
+        this.lastAdvEmitTs = now;
+        this.callbacks.onAdventureTelemetry?.(out.hud, out.reticles);
+      }
+    }
+
+    // Live blowing snow crystals when flying low, in station cam, or driving (South side only)
     const showSnow =
-      this.config.liveCamera === 'station-cam' ||
-      this.config.liveCamera === 'ridge-run' ||
-      this.config.liveCamera === 'jetstream' ||
-      (this.vehicleActive && this.vehicleCamMode === 'chase');
+      this.diskSide === 'south' &&
+      !this.isFlipping &&
+      (this.config.liveCamera === 'station-cam' ||
+        this.config.liveCamera === 'ridge-run' ||
+        this.config.liveCamera === 'jetstream' ||
+        (this.vehicleActive && this.vehicleCamMode === 'chase'));
     this.snowSystem.object.visible = showSnow;
     if (showSnow) {
       this.snowSystem.update(
@@ -2286,7 +2700,7 @@ export class PolarSceneController {
       );
     }
 
-    if (this.config.liveCamera !== 'manual') {
+    if (!this.isFlipping && this.config.liveCamera !== 'manual') {
       this.updateLiveCamera(dt);
     } else if (this.camGoalPos && this.camGoalTarget) {
       this.camera.position.lerp(this.camGoalPos, 1 - Math.exp(-5.5 * dt));
@@ -2317,6 +2731,50 @@ export class PolarSceneController {
     this.showSecondDome = visible;
   }
 
+  public triggerFlip(targetSide?: 'south' | 'north', targetAePortalId?: string): void {
+    const dest: 'south' | 'north' = targetSide ?? (this.diskSide === 'south' ? 'north' : 'south');
+    if (this.isFlipping || dest === this.diskSide) return;
+    questAudio.playBoost();
+    this.flipTarget = dest === 'north' ? 1 : 0;
+    this.isFlipping = true;
+    this.camGoalPos = null;
+    this.camGoalTarget = null;
+    this.probeReticle.visible = false;
+    this.callbacks.onHoverProbe(null);
+
+    if (dest === 'north') {
+      const aePortal =
+        AE_RETURN_PORTALS.find((p) => p.id === targetAePortalId) ?? AE_RETURN_PORTALS[2];
+      const [px, pz] = aeLatLonToXZ(aePortal.lat, aePortal.lon);
+      // Offset slightly so player doesn't sit directly inside the return trigger
+      this.pendingFlipSpawn = { side: 'north', x: px + 0.9, z: pz + 0.6 };
+    } else {
+      this.pendingFlipSpawn = {
+        side: 'south',
+        x: UNION_GLACIER_X,
+        z: UNION_GLACIER_Z,
+      };
+    }
+  }
+
+  public flipDisk(): void {
+    this.triggerFlip();
+  }
+
+  public setAeState(opts: {
+    dayOfYear?: number;
+    utcHour?: number;
+    showTerminator?: boolean;
+    showSunMoon?: boolean;
+    playSun?: boolean;
+  }): void {
+    if (typeof opts.dayOfYear === 'number') this.aeDayOfYear = opts.dayOfYear;
+    if (typeof opts.utcHour === 'number') this.aeUtcHour = opts.utcHour;
+    if (typeof opts.showTerminator === 'boolean') this.aeShowTerminator = opts.showTerminator;
+    if (typeof opts.showSunMoon === 'boolean') this.aeShowSunMoon = opts.showSunMoon;
+    if (typeof opts.playSun === 'boolean') this.aePlaySun = opts.playSun;
+  }
+
   public flyToLandsBeyondFeatureById(id: string): void {
     const cam = getLandsBeyondFeatureCamera(id);
     if (!cam) return;
@@ -2326,6 +2784,55 @@ export class PolarSceneController {
 
   public flyToLandsBeyondFeature(feat: LandsBeyondFeature): void {
     this.flyToLandsBeyondFeatureById(feat.id);
+  }
+
+  public setAdventureActive(active: boolean): void {
+    this.adventure.setActive(active);
+    if (active) {
+      if (!this.vehicleActive) {
+        this.setVehicleActive(true, -79.768, -83.262);
+      }
+      this.vehicleCamMode = 'chase';
+      this.config.liveCamera = 'vehicle-chase';
+      this.relicMission.group.visible = false;
+    } else {
+      this.relicMission.group.visible = Boolean(this.config.layers.landsBeyond) && this.vehicleActive;
+    }
+  }
+
+  public fireAdventureLaser(): boolean {
+    if (!this.adventure.isActive() || this.isFlipping) return false;
+    return this.adventure.fireLaser(
+      this.diskSide,
+      this.vehicleGroup.position,
+      this.vehicleYaw,
+      this.vehicleKind === 'twin-otter'
+    );
+  }
+
+  public fireAdventureMissiles(): boolean {
+    if (!this.adventure.isActive() || this.isFlipping) return false;
+    return this.adventure.fireRainbowMissiles(
+      this.diskSide,
+      this.vehicleGroup.position,
+      this.vehicleYaw
+    );
+  }
+
+  public purchaseAdventureUpgrade(key: UpgradeKey): boolean {
+    return this.adventure.purchaseUpgrade(key);
+  }
+
+  public advanceAdventureDialogue(): void {
+    this.adventure.advanceDialogue();
+  }
+
+  public toggleAdventureMute(): boolean {
+    return this.adventure.toggleMute();
+  }
+
+  public resetAdventureProgress(): void {
+    this.adventure.resetProgress();
   }
 
   public dispose(): void {
@@ -2347,6 +2854,17 @@ export class PolarSceneController {
     this.terminatorRig.dispose();
     this.landsBeyondBuilt.dispose();
     this.relicMission.dispose();
+    this.adventure.dispose();
+    this.aeWorldBuilt.dispose();
+    for (const p of this.southFlipPortals) {
+      p.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => m.dispose());
+        }
+      });
+    }
     this.currentSystem.dispose();
     this.activeIceTex?.dispose();
     this.activeBedrockTex?.dispose();

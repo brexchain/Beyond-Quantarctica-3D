@@ -957,12 +957,12 @@ function buildPenguinColony(
 ): { group: THREE.Group; actor: THREE.Object3D; penguins: PenguinAnimRig[] } {
   const group = new THREE.Group();
 
-  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.012, 20), mats.icePad);
-  plinth.position.y = 0.006;
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.008, 20), mats.icePad);
+  plinth.position.y = 0.004;
   group.add(plinth);
 
   const actor = new THREE.Group();
-  actor.scale.setScalar(0.115);
+  actor.scale.setScalar(0.36);
   const layout: Array<{ x: number; z: number; yaw: number; s: number }> = [
     { x: -0.08, z: 0.14, yaw: 0.18, s: isEmperor ? 1.35 : 1.12 },
     { x: 0.38, z: -0.08, yaw: -0.62, s: isEmperor ? 1.12 : 0.96 },
@@ -1058,9 +1058,9 @@ function buildSingleSeal(mats: WildlifeMats, scale: number): THREE.Group {
 function buildSealGroup(mats: WildlifeMats): { group: THREE.Group; actor: THREE.Object3D } {
   const group = new THREE.Group();
 
-  const floe = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.032, 16), mats.icePad);
-  floe.scale.set(1.25, 1, 0.92);
-  floe.position.y = 0.016;
+  const floe = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.016, 18), mats.icePad);
+  floe.scale.set(1.22, 1, 0.9);
+  floe.position.y = 0.008;
   group.add(floe);
 
   const actor = new THREE.Group();
@@ -1395,34 +1395,64 @@ export function buildFeatureMarkers(): {
     entries.push({ kind: 'station', id: st.id, mesh: g, hitProxy: proxy, x, z });
   }
 
-  // Subglacial Lakes
+  // Subglacial Lakes — sleek translucent glacial-water lenses with deep depth gradient & ripples
+  const lakeTex = (() => {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size / 2;
+    const cy = size / 2;
+    const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, cx);
+    grad.addColorStop(0.0, 'rgba(6, 40, 88, 0.96)');
+    grad.addColorStop(0.55, 'rgba(10, 92, 152, 0.88)');
+    grad.addColorStop(0.84, 'rgba(24, 148, 204, 0.72)');
+    grad.addColorStop(1.0, 'rgba(56, 189, 248, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    // Subtle concentric water ripples
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.28)';
+    ctx.lineWidth = 2;
+    for (const r of [34, 62, 88, 108]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  })();
+
   const lakeMat = new THREE.MeshStandardMaterial({
+    map: lakeTex,
     color: 0x0ea5e9,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.85,
+    emissive: 0x0c4a6e,
+    emissiveIntensity: 0.42,
     roughness: 0.14,
-    metalness: 0.25,
+    metalness: 0.3,
     transparent: true,
     opacity: 0.88,
+    depthWrite: false,
   });
   for (const lk of SUBGLACIAL_LAKES) {
     const [x, z] = latLonToXZ(lk.lat, lk.lon);
     const g = new THREE.Group();
     g.position.set(x, 0, z);
-    const rScale = clamp(Math.sqrt(lk.areaKm2) / 165, 0.16, 0.5);
+    const rScale = clamp(Math.sqrt(lk.areaKm2) / 165, 0.14, 0.46);
 
-    const lens = new THREE.Mesh(new THREE.CylinderGeometry(rScale, rScale * 1.12, 0.05, 20), lakeMat);
-    lens.position.y = 0.035;
-    lens.scale.set(1.3, 1, 0.68);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(rScale, rScale * 1.04, 0.012, 28), lakeMat);
+    lens.position.y = 0.008;
+    lens.scale.set(1.28, 1, 0.68);
     g.add(lens);
 
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(rScale * 1.05, 0.016, 8, 24),
-      new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+      new THREE.TorusGeometry(rScale * 0.98, 0.006, 8, 32),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 })
     );
     rim.rotation.x = Math.PI / 2;
-    rim.scale.set(1.3, 0.68, 1);
-    rim.position.y = 0.065;
+    rim.scale.set(1.28, 0.68, 1);
+    rim.position.y = 0.016;
     g.add(rim);
 
     const proxy = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.28, rScale * 1.2), 8, 8), hitMat);
@@ -1436,7 +1466,7 @@ export function buildFeatureMarkers(): {
 
   // Recognizable 3D Procedural Wildlife Animals (Penguins, Weddell Seals, Whales, Wandering Albatross)
   const wMats: WildlifeMats = {
-    icePad: new THREE.MeshStandardMaterial({ color: 0xe6f2fa, roughness: 0.72, metalness: 0.02 }),
+    icePad: new THREE.MeshStandardMaterial({ color: 0xd4e6f2, roughness: 0.78, metalness: 0.02 }),
     penguinBlack: new THREE.MeshStandardMaterial({ color: 0x161c26, roughness: 0.55, metalness: 0.08 }),
     penguinWhite: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.48, metalness: 0.02 }),
     emperorGold: new THREE.MeshStandardMaterial({ color: 0xf5a623, emissive: 0x92400e, emissiveIntensity: 0.25, roughness: 0.42, metalness: 0.05 }),

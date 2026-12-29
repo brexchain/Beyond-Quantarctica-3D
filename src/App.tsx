@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Compass,
+  Crown,
   Flag,
   Footprints,
   Globe2,
@@ -15,15 +16,20 @@ import {
   Menu,
   Minimize2,
   Orbit,
+  Pause,
   Plane,
+  Play,
+  RefreshCw,
   Scale,
   Sparkles,
+  Sun,
   Sunrise,
   Truck,
   Users,
   Video,
   X,
 } from 'lucide-react';
+import { AdventureHud } from './components/AdventureHud';
 import { ControlDock } from './components/ControlDock';
 import { LandsBeyondModal } from './components/LandsBeyondModal';
 import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
@@ -45,6 +51,8 @@ import {
 } from './data/polarStories';
 import { AFRICA_LABELS } from './scene/africaContext';
 import { getLandsBeyondLabels } from './data/landsBeyondData';
+import { AE_LABELS } from './data/aeWorldData';
+import type { UpgradeKey } from './data/adventureData';
 import { PolarSceneController, type ProjectedLabel } from './scene/polarScene';
 import { fetchAntarcticWeather } from './services/weatherService';
 import {
@@ -54,6 +62,7 @@ import {
   requestAppFullscreen,
 } from './utils/fullscreen';
 import type {
+  AdventureHudState,
   AppViewMode,
   CameraPreset,
   DockTab,
@@ -63,6 +72,7 @@ import type {
   LiveCameraMode,
   OrbitalConfig,
   ProbeReading,
+  ProjectedEnemyReticle,
   SceneConfig,
   SelectedFeature,
   StationWeather,
@@ -248,8 +258,20 @@ export default function App() {
   const [weatherByStation, setWeatherByStation] = useState<Record<string, StationWeather>>({});
   const [weatherSource, setWeatherSource] = useState<'loading' | 'live' | 'climatology'>('loading');
   const [contextLost, setContextLost] = useState(false);
+  const [diskSide, setDiskSide] = useState<'south' | 'north'>('south');
+  const [aeDayOfYear, setAeDayOfYear] = useState<number>(172); // Jun 21 default solstice
+  const [aeUtcHour, setAeUtcHour] = useState<number>(NOW_UTC_HOUR);
+  const [aeShowTerminator, setAeShowTerminator] = useState<boolean>(true);
+  const [aePlayingSun, setAePlayingSun] = useState<boolean>(true);
+  const [adventureActive, setAdventureActive] = useState<boolean>(false);
+  const [adventureHud, setAdventureHud] = useState<AdventureHudState | null>(null);
+  const [enemyReticles, setEnemyReticles] = useState<ProjectedEnemyReticle[]>([]);
+  const adventureActiveRef = useRef<boolean>(false);
   const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
   const viewModeRef = useRef<AppViewMode>('atlas');
+  useEffect(() => {
+    adventureActiveRef.current = adventureActive;
+  }, [adventureActive]);
   useEffect(() => {
     latestConfigRef.current = config;
   }, [config]);
@@ -421,6 +443,12 @@ export default function App() {
         setSelectedLandsBeyondId(fid);
         setIsLandsBeyondOpen(true);
       },
+      onDiskSideChange: (side) => setDiskSide(side),
+      onAeOrbitalTick: (hour) => setAeUtcHour(hour),
+      onAdventureTelemetry: (hud, reticles) => {
+        setAdventureHud(hud);
+        setEnemyReticles(reticles);
+      },
       onContextLost: () => setContextLost(true),
     });
     controllerRef.current = controller;
@@ -438,6 +466,15 @@ export default function App() {
   useEffect(() => {
     controllerRef.current?.applyConfig(config);
   }, [config]);
+
+  useEffect(() => {
+    controllerRef.current?.setAeState({
+      dayOfYear: aeDayOfYear,
+      showTerminator: aeShowTerminator,
+      showSunMoon: true,
+      playSun: aePlayingSun,
+    });
+  }, [aeDayOfYear, aeShowTerminator, aePlayingSun]);
 
   const loadWeather = useCallback(async (month: number, tryLive: boolean) => {
     if (!tryLive) {
@@ -472,8 +509,9 @@ export default function App() {
       if (k === 'a' || key === 'ArrowLeft') return 'left';
       if (k === 'd' || key === 'ArrowRight') return 'right';
       if (key === 'Shift') return 'boost';
-      if (k === 'e') return 'up';
-      if (k === 'q') return 'down';
+      if (k === 'e' && !adventureActiveRef.current) return 'up';
+      if (key === 'PageUp') return 'up';
+      if (k === 'q' || key === 'PageDown') return 'down';
       return null;
     };
 
@@ -514,6 +552,11 @@ export default function App() {
           liveCamera: nextCam === 'orbit' ? 'manual' : 'vehicle-chase',
           verticalExaggeration: preset ? preset.relief : prev.verticalExaggeration,
         }));
+      } else if ((ev.key === 'e' || ev.key === 'E') && adventureActiveRef.current) {
+        ev.preventDefault();
+        controllerRef.current?.fireAdventureMissiles();
+      } else if (ev.key === 'f' || ev.key === 'F') {
+        controllerRef.current?.flipDisk();
       } else if (ev.key === 'h' || ev.key === 'H') {
         setDockCollapsed((prev) => !prev);
       } else if (ev.key === 'r' || ev.key === 'R') {
@@ -522,7 +565,11 @@ export default function App() {
         controllerRef.current?.setCameraPreset('oblique');
       } else if (ev.key === ' ') {
         ev.preventDefault();
-        setConfig((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+        if (adventureActiveRef.current) {
+          controllerRef.current?.fireAdventureLaser();
+        } else {
+          setConfig((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+        }
       } else if (ev.key === 'Escape') {
         setSelectedFeature(null);
         controllerRef.current?.setSelectedFeature(null);
@@ -762,8 +809,65 @@ export default function App() {
 
   const handleExitVehicle = useCallback(() => {
     setShowNavInGame(false);
+    setAdventureActive(false);
+    controllerRef.current?.setAdventureActive(false);
     controllerRef.current?.setVehicleActive(false);
     setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+  }, []);
+
+  const handleLaunchAdventure = useCallback(() => {
+    const st = RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
+    setViewMode('atlas');
+    setAdventureActive(true);
+    setWildlifeCitation(null);
+    setStoryOpen(false);
+    setLiveCamsOpen(false);
+    setIsLandsBeyondOpen(false);
+    userPinnedFullscreenRef.current = true;
+    setIsFullscreen(true);
+    setDockCollapsed(true);
+    setShowNavInGame(false);
+    void requestAppFullscreen(window.innerWidth < 1024);
+    setConfig((prev) => ({
+      ...prev,
+      liveCamera: 'vehicle-chase',
+      verticalExaggeration: 0.9,
+      layers: { ...prev.layers, landsBeyond: true },
+    }));
+    controllerRef.current?.setVehicleKind('snowcat');
+    controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
+    controllerRef.current?.setVehicleCameraMode('chase');
+    controllerRef.current?.setAdventureActive(true);
+  }, []);
+
+  const handleExitAdventure = useCallback(() => {
+    setAdventureActive(false);
+    controllerRef.current?.setAdventureActive(false);
+    setEnemyReticles([]);
+  }, []);
+
+  const handleFireLaser = useCallback(() => {
+    controllerRef.current?.fireAdventureLaser();
+  }, []);
+
+  const handleFireMissiles = useCallback(() => {
+    controllerRef.current?.fireAdventureMissiles();
+  }, []);
+
+  const handlePurchaseUpgrade = useCallback((key: UpgradeKey) => {
+    controllerRef.current?.purchaseAdventureUpgrade(key);
+  }, []);
+
+  const handleAdvanceDialogue = useCallback(() => {
+    controllerRef.current?.advanceAdventureDialogue();
+  }, []);
+
+  const handleToggleAdventureMute = useCallback(() => {
+    controllerRef.current?.toggleAdventureMute();
+  }, []);
+
+  const handleResetAdventure = useCallback(() => {
+    controllerRef.current?.resetAdventureProgress();
   }, []);
 
   const handleSwitchVehicle = useCallback((kind: VehicleKind) => {
@@ -936,6 +1040,29 @@ export default function App() {
             );
           })}
 
+          {AE_LABELS.map((al) => {
+            const styleClass =
+              al.tier === 'continent'
+                ? 'text-[8.5px] font-semibold tracking-[0.14em] text-amber-50/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]'
+                : al.tier === 'mountain'
+                  ? 'text-[7.5px] font-medium tracking-[0.06em] text-sky-200/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                  : al.tier === 'circle'
+                    ? 'text-[7px] font-mono tracking-[0.12em] text-amber-300/80 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]'
+                    : 'text-[7.5px] italic tracking-[0.12em] text-sky-300/72 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]';
+            return (
+              <div
+                key={al.id}
+                ref={(el) => {
+                  placeRefs.current[al.id] = el;
+                }}
+                style={{ opacity: 0, willChange: 'transform, opacity' }}
+                className={`absolute top-0 left-0 whitespace-nowrap transition-opacity duration-150 ${styleClass}`}
+              >
+                {al.text}
+              </div>
+            );
+          })}
+
           {RESEARCH_STATIONS.map((st) => {
             const isSel = selectedFeature?.kind === 'station' && selectedFeature.id === st.id;
             const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
@@ -1008,6 +1135,28 @@ export default function App() {
                     Hide
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleLaunchAdventure}
+                  title="Play Crown of the Two Skies — 3D action adventure across both realms"
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-200 text-[10.5px] font-bold shadow transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Crown className="w-3.5 h-3.5 shrink-0" />
+                  <span>Play Adventure</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.flipDisk()}
+                  title="Flip disk 180° between South Polar Atlas and North-Polar AE projection (F)"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    diskSide === 'north'
+                      ? 'bg-amber-400/22 border-amber-300/55 text-amber-200 hover:bg-amber-400/32'
+                      : 'bg-emerald-500/18 border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/28'
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                  <span>{diskSide === 'north' ? 'South Polar' : 'Flip Disk'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsLandsBeyondOpen(true)}
@@ -1160,6 +1309,16 @@ export default function App() {
               <Plane className="w-3.5 h-3.5 shrink-0" />
               <span className="sm:hidden">Twin Otter</span>
               <span className="hidden sm:inline">Fly Twin Otter</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLaunchAdventure}
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-gradient-to-r from-amber-400 to-yellow-300 hover:from-amber-300 hover:to-yellow-200 text-slate-950 border border-amber-100/90 text-[10.5px] sm:text-[11px] font-bold shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+              title="Crown of the Two Skies: Lasers, homing rainbow missiles, coins, upgrades & bosses across both worlds!"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Crown Quest</span>
+              <span className="hidden sm:inline">Crown Adventure</span>
             </button>
             <button
               type="button"
@@ -1340,13 +1499,116 @@ export default function App() {
         <FpvCockpitOverlay vehicle={vehicle} />
       )}
 
-      {viewMode === 'atlas' && vehicle.active && config.layers.landsBeyond && (
+      {viewMode === 'atlas' && adventureActive && adventureHud && (
+        <AdventureHud
+          hud={adventureHud}
+          reticles={enemyReticles}
+          vehicleHeadingDeg={vehicle.headingDeg}
+          onFireLaser={handleFireLaser}
+          onFireMissiles={handleFireMissiles}
+          onPurchaseUpgrade={handlePurchaseUpgrade}
+          onAdvanceDialogue={handleAdvanceDialogue}
+          onToggleMute={handleToggleAdventureMute}
+          onResetProgress={handleResetAdventure}
+          onFlipDisk={() => controllerRef.current?.flipDisk()}
+          onExitAdventure={handleExitAdventure}
+        />
+      )}
+
+      {viewMode === 'atlas' && vehicle.active && !adventureActive && diskSide === 'south' && config.layers.landsBeyond && (
         <MissionHud
           vehicle={vehicle}
           onStartMission={handleStartRelicMission}
           onWarpMorrisStrait={handleWarpMorrisStrait}
           onWarpHome={handleWarpHome}
         />
+      )}
+
+      {viewMode === 'atlas' && diskSide === 'north' && !adventureActive && (
+        <aside className="fixed top-14 sm:top-16 right-3 z-20 w-[236px] rounded-md bg-[#091220]/94 border border-amber-400/35 p-2.5 shadow-xl flex flex-col gap-2 text-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="text-[11px] font-semibold tracking-wide text-amber-100 truncate">
+                AE World Plane
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.flipDisk()}
+              className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/32 border border-emerald-400/45 text-emerald-200 text-[9.5px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Flip Back
+            </button>
+          </div>
+          <p className="text-[9.5px] leading-snug text-slate-400">
+            North-Polar Azimuthal Equidistant projection with circling Sun &amp; Moon.
+          </p>
+          <div className="grid grid-cols-3 gap-1">
+            {[
+              { label: 'Jun 21', doy: 172 },
+              { label: 'Equinox', doy: 80 },
+              { label: 'Dec 21', doy: 355 },
+            ].map((s) => (
+              <button
+                key={s.label}
+                type="button"
+                onClick={() => setAeDayOfYear(s.doy)}
+                className={`py-1 rounded text-[9.5px] font-mono border cursor-pointer transition-colors ${
+                  aeDayOfYear === s.doy
+                    ? 'bg-amber-400/25 border-amber-300/60 text-amber-200'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-300">
+              <span>UTC Hour</span>
+              <span>
+                {String(Math.floor(aeUtcHour)).padStart(2, '0')}:
+                {String(Math.floor((aeUtcHour % 1) * 60)).padStart(2, '0')}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={23.95}
+              step={0.1}
+              value={aeUtcHour}
+              onChange={(e) => {
+                const h = Number(e.target.value);
+                setAeUtcHour(h);
+                setAePlayingSun(false);
+                controllerRef.current?.setAeState({ utcHour: h, playSun: false });
+              }}
+              className="w-full accent-amber-400 h-1.5 cursor-pointer"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAePlayingSun((p) => !p)}
+              className="flex-1 flex items-center justify-center gap-1 py-1 rounded bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/70 text-[10px] font-medium text-slate-200 cursor-pointer"
+            >
+              {aePlayingSun ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              <span>{aePlayingSun ? 'Pause' : 'Orbit'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAeShowTerminator((v) => !v)}
+              className={`flex-1 py-1 rounded border text-[10px] font-medium cursor-pointer ${
+                aeShowTerminator
+                  ? 'bg-sky-500/22 border-sky-400/50 text-sky-200'
+                  : 'bg-slate-800/80 border-slate-600/70 text-slate-400'
+              }`}
+            >
+              {aeShowTerminator ? 'Day/Night On' : 'Day/Night Off'}
+            </button>
+          </div>
+        </aside>
       )}
 
       {viewMode === 'atlas' && vehicle.active && (
@@ -1366,7 +1628,7 @@ export default function App() {
         />
       )}
 
-      {viewMode === 'atlas' && wildlifeCitation && (() => {
+      {viewMode === 'atlas' && wildlifeCitation && !adventureActive && (() => {
         const law = ANTARCTIC_WILDLIFE_LAWS[wildlifeCitation.lawIndex % ANTARCTIC_WILDLIFE_LAWS.length];
         return (
           <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[400px] max-w-[92vw] rounded-lg border-2 border-red-500/80 bg-[#1a080c]/96 p-3.5 shadow-2xl pointer-events-auto">
@@ -1462,7 +1724,7 @@ export default function App() {
         </div>
       )}
 
-      {viewMode === 'atlas' && (
+      {viewMode === 'atlas' && !adventureActive && (
         <>
           <InspectorCard
             baseMode={config.baseMode}
@@ -1477,7 +1739,7 @@ export default function App() {
             onEnterStationWalk={handleOpenStationWalk}
           />
 
-          {!(vehicle.active && vehicle.cameraMode === 'fpv') && (
+          {diskSide === 'south' && !(vehicle.active && vehicle.cameraMode === 'fpv') && (
             <ControlDock
               config={config}
               activeTab={activeTab}

@@ -283,6 +283,61 @@ export interface MissionHudState {
   lastEventTs: number;
 }
 
+export interface ProjectedEnemyReticle {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  hpRatio: number;
+  locked: boolean;
+  isBoss: boolean;
+  visible: boolean;
+}
+
+export interface AdventureHudState {
+  active: boolean;
+  goldCoins: number;
+  gems: number;
+  hearts: number;
+  maxHearts: number;
+  laserHeat: number; // 0..1
+  missileCooldownFrac: number; // 0 = ready, 1 = recharging
+  lockedCount: number;
+  maxLocks: number;
+  shardCount: number;
+  totalShards: number;
+  sunRelicFound: boolean;
+  moonRelicFound: boolean;
+  defeatedBossCount: number;
+  totalEnemiesDefeated: number;
+  storyChapterIndex: number;
+  dialogueDismissedChapter: number;
+  adventureCompleted: boolean;
+  elapsedSec: number;
+  bestTimeSec: number | null;
+  muted: boolean;
+  upgrades: {
+    laser: number;
+    missile: number;
+    shield: number;
+    engine: number;
+    magnet: number;
+  };
+  activeSide: 'south' | 'north';
+  targetLabel: string;
+  targetDistKm: number;
+  targetBearingDeg: number;
+  targetColor: string;
+  targetIsOtherSide: boolean;
+  toastText: string | null;
+  toastTs: number;
+  activeBoss: {
+    name: string;
+    hp: number;
+    maxHp: number;
+  } | null;
+}
+
 export interface VehicleTelemetry {
   active: boolean;
   kind: VehicleKind;
