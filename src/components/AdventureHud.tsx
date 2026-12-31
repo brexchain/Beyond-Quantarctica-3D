@@ -123,8 +123,8 @@ export function AdventureHud({
       )}
 
       {/* Top-Right Compact Adventure Tracker */}
-      <div className="fixed top-2 sm:top-3 right-2 sm:right-4 z-30 pointer-events-auto flex flex-col items-end gap-1.5 w-[258px] max-w-[82vw]">
-        <div className="w-full rounded-md bg-[#08101f]/94 border border-slate-700/80 px-2.5 py-2 shadow-xl text-slate-100">
+      <div className="fixed top-2 sm:top-3 right-2 sm:right-4 z-40 pointer-events-auto flex flex-col items-end gap-1.5 w-[268px] max-w-[84vw]">
+        <div className="w-full rounded-md bg-[#08101f]/95 border border-slate-700/80 px-2.5 py-2 shadow-xl text-slate-100">
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
             <div className="flex items-center gap-1.5 min-w-0">
               <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -135,10 +135,11 @@ export function AdventureHud({
             <button
               type="button"
               onClick={onExitAdventure}
-              title="Exit Adventure Mode"
-              className="text-slate-400 hover:text-slate-100 cursor-pointer"
+              title="Pause & Exit Options"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600/90 hover:bg-red-500 text-white border border-red-400/80 text-[10px] font-bold cursor-pointer shrink-0 transition-colors"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
+              <span>Exit</span>
             </button>
           </div>
 

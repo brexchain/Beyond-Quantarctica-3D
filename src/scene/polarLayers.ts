@@ -14,6 +14,7 @@ import {
   sampleWindVector,
 } from '../data/antarcticaData';
 import { R_DISC, clamp, latLonToXZ, lerp } from '../data/polarMath';
+import { getCountryVisual } from '../data/countryFlags';
 import { sampleGridBilinear, type CachedTerrainGrid } from './textures';
 
 export const LAND_ELEV_SCALE = 0.00024;
@@ -1267,37 +1268,63 @@ export function buildFeatureMarkers(): {
     transparent: true,
     opacity: 0.78,
   });
-  const accentAmber = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.95,
-    roughness: 0.22,
-    metalness: 0.1,
-  });
-  const accentCyan = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 0.85,
-    roughness: 0.22,
-    metalness: 0.1,
-  });
-  const accentOrange = new THREE.MeshStandardMaterial({
-    color: 0xfb923c,
-    emissive: 0xea580c,
-    emissiveIntensity: 0.95,
-    roughness: 0.24,
-    metalness: 0.08,
-  });
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
   // Differentiated Research Stations & Field Camps
+  const countryMatCache = new Map<number, THREE.MeshStandardMaterial>();
+  const getCountryMat = (hex: number, emissiveIntensity = 0.72) => {
+    const key = hex * 100 + Math.round(emissiveIntensity * 10);
+    let m = countryMatCache.get(key);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: hex,
+        emissiveIntensity,
+        roughness: 0.28,
+        metalness: 0.35,
+      });
+      countryMatCache.set(key, m);
+    }
+    return m;
+  };
+  const coneCollarGeo = new THREE.ConeGeometry(0.036, 0.048, 8);
+  const flagTopGeo = new THREE.BoxGeometry(0.088, 0.024, 0.008);
+  const flagBotGeo = new THREE.BoxGeometry(0.088, 0.024, 0.008);
+  const addCountryBeaconAndFlag = (
+    g: THREE.Group,
+    px: number,
+    mastTopY: number,
+    pz: number,
+    ballRadius: number,
+    country: string
+  ) => {
+    const cv = getCountryVisual(country);
+    const primMat = getCountryMat(cv.primaryHex, 0.85);
+    const secMat = getCountryMat(cv.secondaryHex, 0.52);
+
+    const collar = new THREE.Mesh(coneCollarGeo, primMat);
+    collar.position.set(px, mastTopY - 0.028, pz);
+    g.add(collar);
+
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(ballRadius, 10, 10), primMat);
+    beacon.position.set(px, mastTopY + 0.012, pz);
+    g.add(beacon);
+
+    // Dual-stripe miniature country flag pennant mounted off the upper mast
+    const flagTop = new THREE.Mesh(flagTopGeo, primMat);
+    flagTop.position.set(px + 0.046, mastTopY - 0.025, pz);
+    const flagBot = new THREE.Mesh(flagBotGeo, secMat);
+    flagBot.position.set(px + 0.046, mastTopY - 0.049, pz);
+    g.add(flagTop, flagBot);
+  };
+
   for (const st of RESEARCH_STATIONS) {
     const [x, z] = latLonToXZ(st.lat, st.lon);
     const g = new THREE.Group();
     g.position.set(x, 0, z);
 
     if (st.type === 'Camp') {
-      // Field Camp (e.g., Union Glacier Camp): Blue-ice runway strip + geodesic dome + twin field tents + beacon mast
+      // Field Camp (e.g., Union Glacier Camp): Blue-ice runway strip + geodesic dome + twin field tents + country flag mast
       const runway = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.014, 0.075), runwayMat);
       runway.position.set(0, 0.008, -0.095);
       g.add(runway);
@@ -1316,16 +1343,14 @@ export function buildFeatureMarkers(): {
       tentB.rotation.y = Math.PI * 0.2;
       g.add(tentB);
 
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.19, 6), steelMat);
-      mast.position.set(0.02, 0.105, -0.01);
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.22, 6), steelMat);
+      mast.position.set(0.02, 0.12, -0.01);
       g.add(mast);
 
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), accentOrange);
-      beacon.position.set(0.02, 0.21, -0.01);
-      g.add(beacon);
+      addCountryBeaconAndFlag(g, 0.02, 0.23, -0.01, 0.028, st.country);
 
-      const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), hitMat);
-      proxy.position.y = 0.12;
+      const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), hitMat);
+      proxy.position.y = 0.14;
       proxy.layers.enable(1);
       proxy.userData = { kind: 'station', id: st.id };
       g.add(proxy);
@@ -1336,7 +1361,7 @@ export function buildFeatureMarkers(): {
     }
 
     if (st.type === 'Seasonal') {
-      // Compact Seasonal Base
+      // Compact Seasonal Base with country-colored beacon & flag pennant
       const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.098, 0.028, 10), steelMat);
       pad.position.y = 0.014;
       g.add(pad);
@@ -1345,16 +1370,14 @@ export function buildFeatureMarkers(): {
       hab.position.set(0, 0.046, 0);
       g.add(hab);
 
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.15, 6), steelMat);
-      mast.position.set(-0.02, 0.13, -0.01);
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.19, 6), steelMat);
+      mast.position.set(-0.02, 0.145, -0.01);
       g.add(mast);
 
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.023, 8, 8), accentCyan);
-      beacon.position.set(-0.02, 0.215, -0.01);
-      g.add(beacon);
+      addCountryBeaconAndFlag(g, -0.02, 0.24, -0.01, 0.026, st.country);
 
-      const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), hitMat);
-      proxy.position.y = 0.12;
+      const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), hitMat);
+      proxy.position.y = 0.14;
       proxy.layers.enable(1);
       proxy.userData = { kind: 'station', id: st.id };
       g.add(proxy);
@@ -1364,7 +1387,7 @@ export function buildFeatureMarkers(): {
       continue;
     }
 
-    // Year-round Observatory Station (5-part composite: steel pad + hab + radome + mast + amber beacon)
+    // Year-round Observatory Station (steel pad + hab + radome + mast + country-colored cone, beacon ball & flag)
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.132, 0.034, 12), steelMat);
     pad.position.y = 0.017;
     g.add(pad);
@@ -1377,16 +1400,14 @@ export function buildFeatureMarkers(): {
     radome.position.set(0.044, 0.06, 0.022);
     g.add(radome);
 
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.014, 0.2, 8), steelMat);
-    mast.position.set(-0.018, 0.165, -0.018);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.014, 0.23, 8), steelMat);
+    mast.position.set(-0.018, 0.18, -0.018);
     g.add(mast);
 
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 10), accentAmber);
-    beacon.position.set(-0.018, 0.275, -0.018);
-    g.add(beacon);
+    addCountryBeaconAndFlag(g, -0.018, 0.295, -0.018, 0.031, st.country);
 
-    const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), hitMat);
-    proxy.position.y = 0.15;
+    const proxy = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), hitMat);
+    proxy.position.y = 0.16;
     proxy.layers.enable(1);
     proxy.userData = { kind: 'station', id: st.id };
     g.add(proxy);

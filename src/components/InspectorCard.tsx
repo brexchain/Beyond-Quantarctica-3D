@@ -7,6 +7,7 @@ import {
   WILDLIFE_SITES,
 } from '../data/antarcticaData';
 import { formatLatLon } from '../data/polarMath';
+import { getCountryVisual, getStationResearchProfile } from '../data/countryFlags';
 import {
   getExactPlaceSiteUrl,
   LIVE_CAM_STATION_IDS,
@@ -120,13 +121,15 @@ export function InspectorCard({
             : 'text-amber-400';
       const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
       const cam = STATION_WEBCAMS[st.id];
+      const countryVis = getCountryVisual(st.country);
+      const research = getStationResearchProfile(st);
       return (
-        <div className="bg-[#09101e]/94 border border-slate-700/70 rounded-lg p-3.5 w-[296px] max-h-[82vh] overflow-y-auto shadow-2xl">
+        <div className="bg-[#09101e]/96 border border-slate-600/80 rounded-lg p-3.5 w-[304px] max-h-[82vh] overflow-y-auto shadow-2xl pointer-events-auto">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <p className={`text-[10px] font-mono ${kickerColor} whitespace-nowrap truncate`}>
-                  {kindLabel} · {st.country} · Est. {st.established}
+                  {countryVis.flag} {st.country} · {kindLabel}
                 </p>
                 {hasLiveCam && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[8.5px] font-mono font-semibold text-emerald-300 uppercase tracking-wider shrink-0">
@@ -135,8 +138,8 @@ export function InspectorCard({
                   </span>
                 )}
               </div>
-              <h3 className="text-sm font-semibold text-slate-50 leading-tight mt-0.5 truncate">
-                {st.name}
+              <h3 className="text-sm font-semibold text-slate-50 leading-tight mt-0.5 flex items-center gap-1.5">
+                <span className="truncate">{st.name}</span>
               </h3>
             </div>
             <button
@@ -152,6 +155,23 @@ export function InspectorCard({
           <p className="text-[10px] font-mono tabular-nums text-slate-400 mt-1">
             {formatLatLon(st.lat, st.lon)} · Sun {solarDeg >= 0 ? `+${solarDeg.toFixed(1)}°` : `${solarDeg.toFixed(1)}°`}
           </p>
+
+          <div className="grid grid-cols-3 gap-1.5 mt-2 p-2 rounded-md bg-slate-900/75 border border-slate-800/90 font-mono tabular-nums">
+            <div>
+              <div className="text-[9px] text-slate-400 uppercase tracking-wide">Altitude</div>
+              <div className="text-xs font-semibold text-amber-200">{st.elevationM.toLocaleString()} m</div>
+            </div>
+            <div>
+              <div className="text-[9px] text-slate-400 uppercase tracking-wide">Founded</div>
+              <div className="text-xs font-semibold text-sky-200">{st.established}</div>
+            </div>
+            <div>
+              <div className="text-[9px] text-slate-400 uppercase tracking-wide">Ice Depth</div>
+              <div className="text-xs font-semibold text-slate-100">
+                {st.iceThicknessM > 0 ? `${st.iceThicknessM.toLocaleString()} m` : 'Bedrock'}
+              </div>
+            </div>
+          </div>
 
           {cam ? (
             <div className="mt-2.5">
@@ -191,23 +211,31 @@ export function InspectorCard({
                 <div className="text-xs text-slate-200">{wx.pressureHpa} hPa</div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Elevation</div>
-                <div className="text-xs text-slate-200">{st.elevationM.toLocaleString()} m</div>
-              </div>
-              <div className="col-span-2 flex items-center justify-between text-[10px] text-slate-300 pt-0.5">
-                <span>{describeWeatherCode(wx.weatherCode)}</span>
-                <span className="text-slate-400">
-                  {wx.source === 'live' ? 'Open-Meteo' : 'Climatology'}
-                </span>
+                <div className="text-[10px] text-slate-400">Weather</div>
+                <div className="text-[11px] text-slate-200 truncate">{describeWeatherCode(wx.weatherCode)}</div>
               </div>
             </div>
           )}
 
           {wx?.hourly && <StationMeteorogram hourly={wx.hourly} />}
 
-          <p className="text-[10px] text-slate-300 leading-relaxed mt-2 pt-2 border-t border-slate-800/80">
-            {st.notes}
-          </p>
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 space-y-1.5">
+            <div className="text-[9.5px] font-mono uppercase tracking-wider text-amber-300">
+              Research &amp; Purpose
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {research.disciplines.map((d) => (
+                <span
+                  key={d}
+                  className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-sky-200"
+                >
+                  {d}
+                </span>
+              ))}
+            </div>
+            <p className="text-[10.5px] text-slate-200 leading-relaxed">{st.notes}</p>
+            <p className="text-[10px] text-slate-400 leading-snug">{research.purpose}</p>
+          </div>
           <div className="grid grid-cols-2 gap-1.5 mt-2.5">
             <button
               type="button"

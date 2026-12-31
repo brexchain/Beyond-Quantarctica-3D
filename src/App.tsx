@@ -30,7 +30,9 @@ import {
   X,
 } from 'lucide-react';
 import { AdventureHud } from './components/AdventureHud';
+import { AdventureVehicleModal } from './components/AdventureVehicleModal';
 import { ControlDock } from './components/ControlDock';
+import { ExitGameModal } from './components/ExitGameModal';
 import { LandsBeyondModal } from './components/LandsBeyondModal';
 import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
 import { GlassGlobeView } from './components/GlassGlobeView';
@@ -43,6 +45,7 @@ import { StationWalkView } from './components/StationWalkView';
 import { SteeringCircle } from './components/SteeringCircle';
 import { SunriseSpinView } from './components/SunriseSpinView';
 import { PLACE_LABELS, RESEARCH_STATIONS } from './data/antarcticaData';
+import { getCountryVisual } from './data/countryFlags';
 import { EARTH_OBLIQUITY_DEG, getTodayDayOfYear } from './data/astronomy';
 import {
   ANTARCTIC_WILDLIFE_LAWS,
@@ -120,11 +123,11 @@ const INITIAL_CONFIG: SceneConfig = {
   isLiveMode: true,
   windSpeedScale: 1.0,
   cloudOpacity: 0.42,
-  verticalExaggeration: 2.2,
+  verticalExaggeration: 0.9,
   explodeAmount: 0,
   iceOpacity: 1.0,
   transectAngleDeg: 110,
-  liveCamera: 'manual',
+  liveCamera: 'vehicle-chase',
   isPlaying: true,
   dayOfYear: TODAY_DOY,
   utcHour: NOW_UTC_HOUR,
@@ -264,9 +267,13 @@ export default function App() {
   const [aeShowTerminator, setAeShowTerminator] = useState<boolean>(true);
   const [aePlayingSun, setAePlayingSun] = useState<boolean>(true);
   const [adventureActive, setAdventureActive] = useState<boolean>(false);
+  const [adventureVehiclePickerOpen, setAdventureVehiclePickerOpen] = useState<boolean>(true);
+  const [selectedAdventureVehicle, setSelectedAdventureVehicle] = useState<VehicleKind>('twin-otter');
   const [adventureHud, setAdventureHud] = useState<AdventureHudState | null>(null);
   const [enemyReticles, setEnemyReticles] = useState<ProjectedEnemyReticle[]>([]);
+  const [exitMenuOpen, setExitMenuOpen] = useState<boolean>(false);
   const adventureActiveRef = useRef<boolean>(false);
+  const hasBootstrappedDeceptionRef = useRef<boolean>(false);
   const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
   const viewModeRef = useRef<AppViewMode>('atlas');
   useEffect(() => {
@@ -279,11 +286,11 @@ export default function App() {
     viewModeRef.current = viewMode;
   }, [viewMode]);
   const [vehicle, setVehicle] = useState<VehicleTelemetry>({
-    active: false,
-    kind: 'snowcat',
+    active: true,
+    kind: 'twin-otter',
     cameraMode: 'chase',
-    lat: -79.768,
-    lon: -83.262,
+    lat: -62.976,
+    lon: -60.675,
     headingDeg: 45,
     speedDisplay: '0 km/h',
     speedValue: 0,
@@ -454,6 +461,10 @@ export default function App() {
     controllerRef.current = controller;
     if (Object.keys(weatherByStation).length > 0) {
       controller.setLiveWeather(weatherByStation);
+    }
+    if (!hasBootstrappedDeceptionRef.current) {
+      hasBootstrappedDeceptionRef.current = true;
+      controller.spawnAtDeceptionIsland('twin-otter');
     }
 
     return () => {
@@ -733,16 +744,23 @@ export default function App() {
     setConfig((prev) => ({ ...prev, liveCamera: mode }));
   }, []);
 
-  const handleSelectStation = useCallback((stationId: string) => {
-    const st = RESEARCH_STATIONS.find((s) => s.id === stationId);
-    if (!st) return;
-    const feat: SelectedFeature = { kind: 'station', id: stationId };
-    setSelectedFeature(feat);
-    controllerRef.current?.setLiveCameraMode('manual');
-    setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
-    controllerRef.current?.setSelectedFeature(feat);
-    controllerRef.current?.flyToLatLon(st.lat, st.lon);
-  }, []);
+  const handleSelectStation = useCallback(
+    (stationId: string) => {
+      const st = RESEARCH_STATIONS.find((s) => s.id === stationId);
+      if (!st) return;
+      const feat: SelectedFeature = { kind: 'station', id: stationId };
+      setSelectedFeature(feat);
+      controllerRef.current?.setSelectedFeature(feat);
+      // Keep active flight/chase or vehicle picker intact when inspecting station details.
+      if (adventureActiveRef.current || adventureVehiclePickerOpen || vehicle.active) {
+        return;
+      }
+      controllerRef.current?.setLiveCameraMode('manual');
+      setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
+      controllerRef.current?.flyToLatLon(st.lat, st.lon);
+    },
+    [adventureVehiclePickerOpen, vehicle.active]
+  );
 
   const handleEnterStationCam = useCallback((stationId: string) => {
     const feat: SelectedFeature = { kind: 'station', id: stationId };
@@ -808,21 +826,46 @@ export default function App() {
   }, []);
 
   const handleExitVehicle = useCallback(() => {
+    userPinnedFullscreenRef.current = false;
+    setIsFullscreen(false);
+    void exitAppFullscreen();
+    setExitMenuOpen(false);
     setShowNavInGame(false);
     setAdventureActive(false);
+    setAdventureVehiclePickerOpen(false);
+    setEnemyReticles([]);
     controllerRef.current?.setAdventureActive(false);
     controllerRef.current?.setVehicleActive(false);
     setConfig((prev) => ({ ...prev, liveCamera: 'manual' }));
   }, []);
 
   const handleLaunchAdventure = useCallback(() => {
-    const st = RESEARCH_STATIONS.find((s) => s.id === 'union-glacier');
     setViewMode('atlas');
-    setAdventureActive(true);
     setWildlifeCitation(null);
     setStoryOpen(false);
     setLiveCamsOpen(false);
     setIsLandsBeyondOpen(false);
+    setDockCollapsed(true);
+    setShowNavInGame(false);
+    setAdventureActive(false);
+    setAdventureVehiclePickerOpen(true);
+    setConfig((prev) => ({
+      ...prev,
+      liveCamera: 'vehicle-chase',
+      verticalExaggeration: 0.9,
+      layers: { ...prev.layers, landsBeyond: true },
+    }));
+    controllerRef.current?.spawnAtDeceptionIsland(selectedAdventureVehicle);
+  }, [selectedAdventureVehicle]);
+
+  const handleSelectAdventureVehicleKind = useCallback((kind: VehicleKind) => {
+    setSelectedAdventureVehicle(kind);
+    controllerRef.current?.spawnAtDeceptionIsland(kind);
+  }, []);
+
+  const handleConfirmAdventureStart = useCallback(() => {
+    setAdventureVehiclePickerOpen(false);
+    setAdventureActive(true);
     userPinnedFullscreenRef.current = true;
     setIsFullscreen(true);
     setDockCollapsed(true);
@@ -834,17 +877,36 @@ export default function App() {
       verticalExaggeration: 0.9,
       layers: { ...prev.layers, landsBeyond: true },
     }));
-    controllerRef.current?.setVehicleKind('snowcat');
-    controllerRef.current?.setVehicleActive(true, st?.lat, st?.lon);
-    controllerRef.current?.setVehicleCameraMode('chase');
-    controllerRef.current?.setAdventureActive(true);
+    controllerRef.current?.setAdventureActive(true, selectedAdventureVehicle);
+  }, [selectedAdventureVehicle]);
+
+  const handleCancelAdventurePicker = useCallback(() => {
+    setAdventureVehiclePickerOpen(false);
   }, []);
 
   const handleExitAdventure = useCallback(() => {
-    setAdventureActive(false);
-    controllerRef.current?.setAdventureActive(false);
-    setEnemyReticles([]);
+    setExitMenuOpen(true);
   }, []);
+
+  const handleExitToAtlas = useCallback(() => {
+    handleExitVehicle();
+    controllerRef.current?.setCameraPreset('oblique');
+  }, [handleExitVehicle]);
+
+  const handleRespawnDeception = useCallback(() => {
+    setExitMenuOpen(false);
+    controllerRef.current?.spawnAtDeceptionIsland(vehicle.kind);
+    setConfig((prev) => ({ ...prev, liveCamera: 'vehicle-chase' }));
+  }, [vehicle.kind]);
+
+  const handleModalSwitchVehicle = useCallback(
+    (kind: VehicleKind) => {
+      setSelectedAdventureVehicle(kind);
+      controllerRef.current?.setVehicleKind(kind);
+      setExitMenuOpen(false);
+    },
+    []
+  );
 
   const handleFireLaser = useCallback(() => {
     controllerRef.current?.fireAdventureLaser();
@@ -1066,15 +1128,16 @@ export default function App() {
           {RESEARCH_STATIONS.map((st) => {
             const isSel = selectedFeature?.kind === 'station' && selectedFeature.id === st.id;
             const hasLiveCam = LIVE_CAM_STATION_IDS.has(st.id);
+            const cv = getCountryVisual(st.country);
             const labelStyle = isSel
-              ? 'bg-amber-400 text-slate-950 shadow-lg text-[8.5px] px-1.5 py-0.5'
+              ? 'bg-amber-400 text-slate-950 shadow-lg text-[8.5px] px-1.5 py-0.5 z-[15]'
               : hasLiveCam
-                ? 'bg-[#07111e]/86 text-slate-100 border border-emerald-400/45 hover:border-emerald-300 hover:text-white text-[8.5px] px-1.5 py-0.5'
+                ? 'bg-[#07111e]/88 text-slate-100 border border-emerald-400/45 hover:border-emerald-300 hover:text-white hover:z-20 text-[8.5px] px-1.5 py-0.5'
                 : st.type === 'Camp'
-                  ? 'bg-[#1a1008]/78 text-orange-200/85 border border-orange-400/35 hover:border-orange-300 text-[7.5px] px-1 py-px'
+                  ? 'bg-[#1a1008]/80 text-orange-100/90 border border-orange-400/35 hover:border-orange-300 hover:z-20 text-[7.5px] px-1 py-px'
                   : st.type === 'Seasonal'
-                    ? 'bg-[#07111d]/75 text-sky-200/80 border border-sky-400/30 hover:border-sky-300 text-[7.5px] px-1 py-px'
-                    : 'bg-[#070d19]/75 text-slate-200/82 border border-slate-600/35 hover:border-amber-400/60 text-[7.5px] px-1 py-px';
+                    ? 'bg-[#07111d]/78 text-sky-100/85 border border-sky-400/30 hover:border-sky-300 hover:z-20 text-[7.5px] px-1 py-px'
+                    : 'bg-[#070d19]/78 text-slate-100/88 border border-slate-600/40 hover:border-amber-400/60 hover:z-20 text-[7.5px] px-1 py-px';
             return (
               <button
                 key={st.id}
@@ -1083,11 +1146,25 @@ export default function App() {
                   stationRefs.current[st.id] = el;
                 }}
                 onClick={() => handleSelectStation(st.id)}
-                title={hasLiveCam ? `${st.name} — Click for info & Live Cam` : `${st.name} — Click for info`}
-                style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
-                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded font-mono font-medium cursor-pointer transition-colors ${labelStyle}`}
+                title={`${cv.flag} ${st.name} (${st.country}) · ${st.elevationM} m · Est. ${st.established}${hasLiveCam ? ' — Click for details & Live Cam' : ' — Click for research details'}`}
+                style={{
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  willChange: 'transform, opacity',
+                  borderLeftColor: isSel ? undefined : cv.cssPrimary,
+                  borderLeftWidth: isSel ? undefined : 2,
+                }}
+                className={`absolute top-0 left-0 whitespace-nowrap inline-flex items-center gap-1 rounded font-mono font-medium cursor-pointer transition-colors ${labelStyle}`}
               >
+                <span aria-hidden="true" className="leading-none">{cv.flag}</span>
                 <span>{st.shortName}</span>
+                <span
+                  className={`text-[6.5px] font-normal tracking-tight ${
+                    isSel ? 'text-slate-900/80' : 'text-slate-300/80'
+                  }`}
+                >
+                  {st.elevationM}m · {st.established}
+                </span>
                 {hasLiveCam && (
                   <span
                     className={`inline-flex items-center gap-0.5 px-1 rounded text-[6.5px] font-bold leading-tight ${
@@ -1415,11 +1492,11 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleExitVehicle}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[10.5px] shadow-md border border-red-300 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
-                  title="Exit vehicle simulation and return to Polar Atlas"
+                  onClick={() => setExitMenuOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] shadow-md border border-red-300 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Open Pause & Exit Options"
                 >
-                  <LogOut className="w-3 h-3" />
+                  <LogOut className="w-3.5 h-3.5" />
                   <span>Exit</span>
                 </button>
               </div>
@@ -1499,6 +1576,15 @@ export default function App() {
         <FpvCockpitOverlay vehicle={vehicle} />
       )}
 
+      {viewMode === 'atlas' && adventureVehiclePickerOpen && !adventureActive && (
+        <AdventureVehicleModal
+          selectedKind={selectedAdventureVehicle}
+          onSelectKind={handleSelectAdventureVehicleKind}
+          onConfirm={handleConfirmAdventureStart}
+          onCancel={handleCancelAdventurePicker}
+        />
+      )}
+
       {viewMode === 'atlas' && adventureActive && adventureHud && (
         <AdventureHud
           hud={adventureHud}
@@ -1515,7 +1601,22 @@ export default function App() {
         />
       )}
 
-      {viewMode === 'atlas' && vehicle.active && !adventureActive && diskSide === 'south' && config.layers.landsBeyond && (
+      {viewMode === 'atlas' && exitMenuOpen && (
+        <ExitGameModal
+          vehicleKind={vehicle.kind}
+          diskSide={diskSide}
+          onResume={() => setExitMenuOpen(false)}
+          onSwitchVehicle={handleModalSwitchVehicle}
+          onRespawnDeception={handleRespawnDeception}
+          onFlipDisk={() => {
+            controllerRef.current?.flipDisk();
+            setExitMenuOpen(false);
+          }}
+          onExitToAtlas={handleExitToAtlas}
+        />
+      )}
+
+      {viewMode === 'atlas' && vehicle.active && !adventureActive && !adventureVehiclePickerOpen && diskSide === 'south' && config.layers.landsBeyond && (
         <MissionHud
           vehicle={vehicle}
           onStartMission={handleStartRelicMission}
@@ -1611,7 +1712,7 @@ export default function App() {
         </aside>
       )}
 
-      {viewMode === 'atlas' && vehicle.active && (
+      {viewMode === 'atlas' && vehicle.active && !adventureVehiclePickerOpen && (
         <SteeringCircle
           kind={vehicle.kind}
           onAnalog={handleVehicleAnalog}
@@ -1628,7 +1729,7 @@ export default function App() {
         />
       )}
 
-      {viewMode === 'atlas' && wildlifeCitation && !adventureActive && (() => {
+      {viewMode === 'atlas' && wildlifeCitation && !adventureActive && !adventureVehiclePickerOpen && (() => {
         const law = ANTARCTIC_WILDLIFE_LAWS[wildlifeCitation.lawIndex % ANTARCTIC_WILDLIFE_LAWS.length];
         return (
           <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[400px] max-w-[92vw] rounded-lg border-2 border-red-500/80 bg-[#1a080c]/96 p-3.5 shadow-2xl pointer-events-auto">
@@ -1724,42 +1825,50 @@ export default function App() {
         </div>
       )}
 
-      {viewMode === 'atlas' && !adventureActive && (
-        <>
+      {viewMode === 'atlas' &&
+        (!adventureActive && !adventureVehiclePickerOpen || selectedFeature?.kind === 'station') && (
           <InspectorCard
             baseMode={config.baseMode}
             selectedFeature={selectedFeature}
             probe={probe}
             weatherByStation={weatherByStation}
-            hideLegend={(vehicle.active && vehicle.cameraMode === 'fpv') || isLandscapePhone}
+            hideLegend={
+              adventureActive ||
+              adventureVehiclePickerOpen ||
+              (vehicle.active && vehicle.cameraMode === 'fpv') ||
+              isLandscapePhone
+            }
             onClearSelection={handleClearSelection}
             onFocusCoords={handleFocusCoords}
             onCloseupCoords={handleCloseupCoords}
             onEnterStationCam={handleEnterStationCam}
             onEnterStationWalk={handleOpenStationWalk}
           />
+        )}
 
-          {diskSide === 'south' && !(vehicle.active && vehicle.cameraMode === 'fpv') && (
-            <ControlDock
-              config={config}
-              activeTab={activeTab}
-              collapsed={dockCollapsed}
-              isFullscreen={isFullscreen}
-              onTabChange={setActiveTab}
-              onToggleCollapse={() => setDockCollapsed((p) => !p)}
-              onToggleFullscreen={handleToggleFullscreen}
-              onUpdateConfig={handleUpdateConfig}
-              onToggleLayer={handleToggleLayer}
-              onCameraPreset={handleCameraPreset}
-              onLiveCamera={handleLiveCamera}
-              onSelectStation={handleSelectStation}
-              onStartVehicle={handleStartVehicle}
-              onOpenOrbitalLab={handleOpenOrbitalLab}
-              onResetLive={handleResetLive}
-            />
-          )}
-        </>
-      )}
+      {viewMode === 'atlas' &&
+        !adventureActive &&
+        !adventureVehiclePickerOpen &&
+        diskSide === 'south' &&
+        !(vehicle.active && vehicle.cameraMode === 'fpv') && (
+          <ControlDock
+            config={config}
+            activeTab={activeTab}
+            collapsed={dockCollapsed}
+            isFullscreen={isFullscreen}
+            onTabChange={setActiveTab}
+            onToggleCollapse={() => setDockCollapsed((p) => !p)}
+            onToggleFullscreen={handleToggleFullscreen}
+            onUpdateConfig={handleUpdateConfig}
+            onToggleLayer={handleToggleLayer}
+            onCameraPreset={handleCameraPreset}
+            onLiveCamera={handleLiveCamera}
+            onSelectStation={handleSelectStation}
+            onStartVehicle={handleStartVehicle}
+            onOpenOrbitalLab={handleOpenOrbitalLab}
+            onResetLive={handleResetLive}
+          />
+        )}
 
       <LandsBeyondModal
         isOpen={isLandsBeyondOpen}

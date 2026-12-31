@@ -53,7 +53,17 @@ import {
   type BuiltRelicMission,
 } from './relicMissionScene';
 import { AdventureSceneController } from './adventureScene';
-import type { UpgradeKey } from '../data/adventureData';
+import {
+  buildDeceptionIslandLandmark,
+  type DeceptionIslandLandmark,
+} from './deceptionIsland';
+import {
+  DECEPTION_ISLAND_X,
+  DECEPTION_ISLAND_Z,
+  SOUTH_AMERICA_X,
+  SOUTH_AMERICA_Z,
+  type UpgradeKey,
+} from '../data/adventureData';
 import type {
   AdventureHudState,
   CameraPreset,
@@ -240,8 +250,9 @@ export class PolarSceneController {
   private readonly snowcatRig: SnowcatRig;
   private readonly twinOtterRig: TwinOtterRig;
   private readonly vehicleWake: VehicleWakeSystem;
+  private readonly deceptionLandmark: DeceptionIslandLandmark;
   private vehicleActive = false;
-  private vehicleKind: VehicleKind = 'snowcat';
+  private vehicleKind: VehicleKind = 'twin-otter';
   private vehicleCamMode: VehicleCameraMode = 'chase';
   private vehicleX = 0;
   private vehicleZ = 0;
@@ -249,9 +260,12 @@ export class PolarSceneController {
   private vehicleSpeed = 0;
   private vehiclePitch = 0;
   private vehicleRoll = 0;
-  private aircraftAlt = 0.72;
+  private aircraftAlt = 0.14;
   private lastTelemetryTs = 0;
   private boostRemainingSec = 0;
+  private hitShakeTimer = 0;
+  private prevOrbitVehiclePos = new THREE.Vector3();
+  private hasPrevOrbitPos = false;
 
   // Relic Run Adventure Quest State
   private missionActive = false;
@@ -400,7 +414,7 @@ export class PolarSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
-    this.controls.minDistance = 2.6;
+    this.controls.minDistance = 0.42;
     this.controls.maxDistance = 120;
     this.controls.maxPolarAngle = Math.PI * 0.492;
     this.controls.target.set(...startPreset.target);
@@ -677,18 +691,24 @@ export class PolarSceneController {
     this.probeReticle.visible = false;
     this.scene.add(this.probeReticle);
 
-    // Expedition Vehicles (scaled down for expansive ~1-minute Antarctica exploration!)
+    // Expedition Vehicles (nimble scale so players can weave around Deception Island & South Shetlands!)
     this.vehicleGroup = new THREE.Group();
     this.vehicleGroup.name = 'expedition-vehicle-root';
     this.snowcatRig = buildSnowcatModel();
-    this.snowcatRig.root.scale.setScalar(0.36);
+    this.snowcatRig.root.scale.setScalar(0.21);
+    this.snowcatRig.root.visible = false;
     this.twinOtterRig = buildTwinOtterModel();
-    this.twinOtterRig.root.scale.setScalar(0.42);
-    this.twinOtterRig.root.visible = false;
+    this.twinOtterRig.root.scale.setScalar(0.18);
+    this.twinOtterRig.root.visible = true;
     this.vehicleGroup.add(this.snowcatRig.root);
     this.vehicleGroup.add(this.twinOtterRig.root);
     this.vehicleGroup.visible = false;
     this.scene.add(this.vehicleGroup);
+
+    // Sculpted Deception Island volcanic horseshoe caldera & geothermal steam
+    const decBaseY = Math.max(0.015, this.getSurfaceWorldY(DECEPTION_ISLAND_X, DECEPTION_ISLAND_Z).y);
+    this.deceptionLandmark = buildDeceptionIslandLandmark(DECEPTION_ISLAND_X, decBaseY, DECEPTION_ISLAND_Z);
+    this.southWorldGroup.add(this.deceptionLandmark.group);
 
     this.vehicleWake = new VehicleWakeSystem();
     this.scene.add(this.vehicleWake.object);
@@ -876,13 +896,33 @@ export class PolarSceneController {
       'wais-divide',
       'belgrano-ii',
     ]);
+    const DECEPTION_CLUSTER_IDS = new Set([
+      'gabriel-de-castilla',
+      'juan-carlos-i',
+      'ohridski',
+      'machu-picchu',
+      'carlini',
+      'frei',
+      'great-wall',
+      'bellingshausen',
+      'artigas',
+      'ferraz',
+      'arctowski',
+      'esperanza',
+      'marambio',
+      'palmer',
+      'mendel',
+    ]);
     for (const st of RESEARCH_STATIONS) {
       const [x, z] = latLonToXZ(st.lat, st.lon);
       let priority = 3;
       let maxDist = 4.2;
-      if (LIVE_CAM_STATION_IDS.has(st.id)) {
+      if (LIVE_CAM_STATION_IDS.has(st.id) || st.id === 'gabriel-de-castilla') {
         priority = 1;
         maxDist = 64.0;
+      } else if (DECEPTION_CLUSTER_IDS.has(st.id)) {
+        priority = 2;
+        maxDist = 14.0;
       } else if (st.type === 'Year-round' || st.type === 'Seasonal') {
         priority = 2;
         maxDist = 6.5;
@@ -1189,6 +1229,12 @@ export class PolarSceneController {
         entry.mesh.position.y = iceM > 1 ? 0.05 + iceM * landScale : 0.065;
       }
     }
+    if (this.deceptionLandmark) {
+      this.deceptionLandmark.group.position.y = Math.max(
+        0.015,
+        this.getSurfaceWorldY(DECEPTION_ISLAND_X, DECEPTION_ISLAND_Z).y
+      );
+    }
   }
 
   public setCameraPreset(preset: CameraPreset): void {
@@ -1336,16 +1382,77 @@ export class PolarSceneController {
     this.vehicleKind = kind;
     this.snowcatRig.root.visible = kind === 'snowcat';
     this.twinOtterRig.root.visible = kind === 'twin-otter';
-    if (kind === 'twin-otter' && this.aircraftAlt < 0.25) {
-      this.aircraftAlt = 0.72;
+    if (kind === 'twin-otter' && this.aircraftAlt < 0.08) {
+      this.aircraftAlt = 0.14;
     }
     if (kind === 'snowcat') {
       this.aircraftAlt = 0;
       if (this.vehicleActive) {
         this.spawnPenguinHuddleNearVehicle();
       }
+    } else {
+      this.penguinHuddleGroup.visible = false;
     }
     this.vehicleSpeed = 0;
+    this.syncTerrainVisualStyle();
+    this.emitVehicleTelemetry(true);
+  }
+
+  public spawnAtDeceptionIsland(kind: VehicleKind = 'twin-otter'): void {
+    if (this.diskSide !== 'south') {
+      this.triggerFlip('south');
+    }
+    this.vehicleKind = kind;
+    this.snowcatRig.root.visible = kind === 'snowcat';
+    this.twinOtterRig.root.visible = kind === 'twin-otter';
+    // Position slightly SE of Deception Island over open Bransfield Strait water looking NW
+    // directly across Deception Island's caldera, South Shetland stations & Drake Passage -> South America!
+    const dirX = SOUTH_AMERICA_X - DECEPTION_ISLAND_X;
+    const dirZ = SOUTH_AMERICA_Z - DECEPTION_ISLAND_Z;
+    const dirLen = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / dirLen;
+    const nz = dirZ / dirLen;
+
+    const backOffset = kind === 'twin-otter' ? 0.34 : 0.24;
+    this.vehicleX = DECEPTION_ISLAND_X - nx * backOffset;
+    this.vehicleZ = DECEPTION_ISLAND_Z - nz * backOffset;
+    this.vehicleYaw = Math.atan2(nx, nz);
+    this.vehicleSpeed = 0;
+    this.vehiclePitch = 0;
+    this.vehicleRoll = 0;
+    this.aircraftAlt = kind === 'twin-otter' ? 0.14 : 0;
+
+    const surf = this.getSurfaceWorldY(this.vehicleX, this.vehicleZ);
+    const vy = kind === 'twin-otter' ? surf.y + this.aircraftAlt : surf.y + 0.006;
+    this.vehicleGroup.position.set(this.vehicleX, vy, this.vehicleZ);
+    this.vehicleGroup.rotation.set(0, this.vehicleYaw, 0);
+    this.vehicleGroup.visible = true;
+    this.vehicleActive = true;
+    this.vehicleCamMode = 'chase';
+    this.config.liveCamera = 'vehicle-chase';
+    this.camGoalPos = null;
+    this.camGoalTarget = null;
+    this.penguinHuddleGroup.visible = false;
+
+    // Snap camera immediately behind the Twin Otter / Snowcat (never blocked by terrain!)
+    const dist = kind === 'twin-otter' ? 0.36 : 0.28;
+    const height = kind === 'twin-otter' ? 0.16 : 0.14;
+    const lookAhead = kind === 'twin-otter' ? 0.42 : 0.30;
+    const camX = this.vehicleX - nx * dist;
+    const camZ = this.vehicleZ - nz * dist;
+    const camSurfY = this.getSurfaceWorldY(camX, camZ).y;
+    const camY = Math.max(vy + height, camSurfY + 0.11);
+    this.camera.near = 0.02;
+    this.camera.fov = 48;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.set(camX, camY, camZ);
+    this.controls.target.set(
+      this.vehicleX + nx * lookAhead,
+      vy + 0.02,
+      this.vehicleZ + nz * lookAhead
+    );
+    this.controls.update();
+
     this.syncTerrainVisualStyle();
     this.emitVehicleTelemetry(true);
   }
@@ -1388,12 +1495,34 @@ export class PolarSceneController {
     this.vehicleCamMode = mode;
     this.vehicleGroup.visible = this.vehicleActive && mode !== 'fpv';
     this.syncTerrainVisualStyle();
-    if (mode !== 'orbit' && this.vehicleActive) {
+    if (mode === 'orbit' && this.vehicleActive) {
+      // Smoothly pull out to a wide elevated 3/4 side-quarter free-look Orbit shot
+      this.config.liveCamera = 'manual';
+      const isAir = this.vehicleKind === 'twin-otter';
+      const orbitDist = isAir ? 1.55 : 1.25;
+      const orbitHeight = isAir ? 0.78 : 0.62;
+      const sideAng = this.vehicleYaw + 2.15; // sweeping side-quarter hero angle
+      const vy = this.vehicleGroup.position.y;
+      const cx = this.vehicleX + Math.sin(sideAng) * orbitDist;
+      const cz = this.vehicleZ + Math.cos(sideAng) * orbitDist;
+      const camSurfY = this.getSurfaceWorldY(cx, cz).y;
+      this.camGoalPos = new THREE.Vector3(cx, Math.max(vy + orbitHeight, camSurfY + 0.18), cz);
+      this.camGoalTarget = new THREE.Vector3(this.vehicleX, vy + 0.03, this.vehicleZ);
+      this.prevOrbitVehiclePos.copy(this.vehicleGroup.position);
+      this.hasPrevOrbitPos = true;
+      if (Math.abs(this.camera.fov - 44) > 0.1 || Math.abs(this.camera.near - 0.08) > 0.01) {
+        this.camera.fov = 44;
+        this.camera.near = 0.08;
+        this.camera.updateProjectionMatrix();
+      }
+    } else if (mode !== 'orbit' && this.vehicleActive) {
       this.config.liveCamera = 'vehicle-chase';
       this.camGoalPos = null;
       this.camGoalTarget = null;
+      this.hasPrevOrbitPos = false;
     } else if (this.config.liveCamera === 'vehicle-chase') {
       this.config.liveCamera = 'manual';
+      this.hasPrevOrbitPos = false;
       if (Math.abs(this.camera.fov - 45) > 0.1 || Math.abs(this.camera.near - 0.15) > 0.01) {
         this.camera.fov = 45;
         this.camera.near = 0.15;
@@ -1412,7 +1541,7 @@ export class PolarSceneController {
     this.vehicleRoll = 0;
     this.vehicleYaw = Math.atan2(-x, -z);
     if (this.vehicleKind === 'twin-otter') {
-      this.aircraftAlt = Math.max(0.55, this.aircraftAlt);
+      this.aircraftAlt = Math.max(0.14, this.aircraftAlt);
     }
     this.emitVehicleTelemetry(true);
   }
@@ -2157,23 +2286,27 @@ export class PolarSceneController {
         targetFov = isAir ? 66 : 68;
         speedAlpha = 14.0;
       } else if (this.vehicleCamMode === 'overview') {
-        const dist = isAir ? 3.2 : 2.6;
-        const height = isAir ? 2.8 : 2.4;
+        const dist = isAir ? 2.6 : 2.1;
+        const height = isAir ? 2.8 : 2.3;
         _camGoal.set(this.vehicleX - sinY * dist, vy + height, this.vehicleZ - cosY * dist);
-        _tgtGoal.set(this.vehicleX + sinY * 0.18, vy + 0.06, this.vehicleZ + cosY * 0.18);
-        targetFov = 45;
+        _tgtGoal.set(this.vehicleX + sinY * 0.25, vy + 0.04, this.vehicleZ + cosY * 0.25);
+        targetFov = 42;
         speedAlpha = 5.5;
       } else {
-        const dist = isAir ? 0.92 : 0.48;
-        const height = isAir ? 0.36 : 0.21;
-        const lookAhead = isAir ? 0.55 : 0.26;
-        _camGoal.set(this.vehicleX - sinY * dist, vy + height, this.vehicleZ - cosY * dist);
-        _tgtGoal.set(this.vehicleX + sinY * lookAhead, vy + 0.06, this.vehicleZ + cosY * lookAhead);
-        targetFov = 45;
-        speedAlpha = 7.0;
+        const dist = isAir ? 0.34 : 0.26;
+        const height = isAir ? 0.13 : 0.12;
+        const lookAhead = isAir ? 0.34 : 0.24;
+        const camX = this.vehicleX - sinY * dist;
+        const camZ = this.vehicleZ - cosY * dist;
+        const camSurfY = this.getSurfaceWorldY(camX, camZ).y;
+        const safeCamY = Math.max(vy + height, camSurfY + 0.09);
+        _camGoal.set(camX, safeCamY, camZ);
+        _tgtGoal.set(this.vehicleX + sinY * lookAhead, vy + 0.025, this.vehicleZ + cosY * lookAhead);
+        targetFov = 52;
+        speedAlpha = 8.0;
       }
 
-      const targetNear = this.vehicleCamMode === 'fpv' ? 0.02 : 0.15;
+      const targetNear = this.vehicleCamMode === 'fpv' || this.vehicleCamMode === 'chase' ? 0.02 : 0.12;
       if (Math.abs(this.camera.fov - targetFov) > 0.15 || Math.abs(this.camera.near - targetNear) > 0.005) {
         this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
         this.camera.near = targetNear;
@@ -2313,9 +2446,12 @@ export class PolarSceneController {
       const sy = (-_proj.y * 0.5 + 0.5) * h;
 
       if (!force) {
+        const tightZoom = dist < 4.5;
+        const minDX = tightZoom ? 34 : 50;
+        const minDY = tightZoom ? 11 : 15;
         for (let k = 0; k < this.placedLabelXY.length; k++) {
           const prev = this.placedLabelXY[k];
-          if (Math.abs(sx - prev.x) < 50 && Math.abs(sy - prev.y) < 15) {
+          if (Math.abs(sx - prev.x) < minDX && Math.abs(sy - prev.y) < minDY) {
             out.visible = false;
             return;
           }
@@ -2667,6 +2803,9 @@ export class PolarSceneController {
         viewW: this.container.clientWidth || window.innerWidth,
         viewH: this.container.clientHeight || window.innerHeight,
       });
+      if (out.playerHit) {
+        this.hitShakeTimer = 0.26;
+      }
       if (out.respawnAtBase) {
         if (this.diskSide === 'south') {
           this.vehicleX = UNION_GLACIER_X;
@@ -2681,6 +2820,10 @@ export class PolarSceneController {
         this.lastAdvEmitTs = now;
         this.callbacks.onAdventureTelemetry?.(out.hud, out.reticles);
       }
+    }
+
+    if (this.diskSide === 'south') {
+      this.deceptionLandmark.update(this.simTime);
     }
 
     // Live blowing snow crystals when flying low, in station cam, or driving (South side only)
@@ -2702,6 +2845,39 @@ export class PolarSceneController {
 
     if (!this.isFlipping && this.config.liveCamera !== 'manual') {
       this.updateLiveCamera(dt);
+    } else if (this.vehicleActive && this.vehicleCamMode === 'orbit') {
+      // Translate Orbit camera & target along with the moving vehicle so you can orbit freely in flight!
+      if (this.hasPrevOrbitPos) {
+        const dx = this.vehicleGroup.position.x - this.prevOrbitVehiclePos.x;
+        const dy = this.vehicleGroup.position.y - this.prevOrbitVehiclePos.y;
+        const dz = this.vehicleGroup.position.z - this.prevOrbitVehiclePos.z;
+        this.camera.position.x += dx;
+        this.camera.position.y += dy;
+        this.camera.position.z += dz;
+        this.controls.target.x += dx;
+        this.controls.target.y += dy;
+        this.controls.target.z += dz;
+        if (this.camGoalPos && this.camGoalTarget) {
+          this.camGoalPos.x += dx;
+          this.camGoalPos.y += dy;
+          this.camGoalPos.z += dz;
+          this.camGoalTarget.x += dx;
+          this.camGoalTarget.y += dy;
+          this.camGoalTarget.z += dz;
+        }
+      }
+      this.prevOrbitVehiclePos.copy(this.vehicleGroup.position);
+      this.hasPrevOrbitPos = true;
+
+      if (this.camGoalPos && this.camGoalTarget) {
+        this.camera.position.lerp(this.camGoalPos, 1 - Math.exp(-6.0 * dt));
+        this.controls.target.lerp(this.camGoalTarget, 1 - Math.exp(-6.0 * dt));
+        _vec3.copy(this.camera.position).sub(this.camGoalPos);
+        if (_vec3.length() < 0.04) {
+          this.camGoalPos = null;
+          this.camGoalTarget = null;
+        }
+      }
     } else if (this.camGoalPos && this.camGoalTarget) {
       this.camera.position.lerp(this.camGoalPos, 1 - Math.exp(-5.5 * dt));
       this.controls.target.lerp(this.camGoalTarget, 1 - Math.exp(-5.5 * dt));
@@ -2710,6 +2886,13 @@ export class PolarSceneController {
         this.camGoalPos = null;
         this.camGoalTarget = null;
       }
+    }
+
+    if (this.hitShakeTimer > 0) {
+      this.hitShakeTimer = Math.max(0, this.hitShakeTimer - dt);
+      const amp = this.hitShakeTimer * 0.14;
+      this.camera.position.x += Math.sin(this.simTime * 55) * amp;
+      this.camera.position.y += Math.cos(this.simTime * 68) * amp * 0.7;
     }
 
     this.controls.update();
@@ -2786,14 +2969,10 @@ export class PolarSceneController {
     this.flyToLandsBeyondFeatureById(feat.id);
   }
 
-  public setAdventureActive(active: boolean): void {
+  public setAdventureActive(active: boolean, preferredKind?: VehicleKind): void {
     this.adventure.setActive(active);
     if (active) {
-      if (!this.vehicleActive) {
-        this.setVehicleActive(true, -79.768, -83.262);
-      }
-      this.vehicleCamMode = 'chase';
-      this.config.liveCamera = 'vehicle-chase';
+      this.spawnAtDeceptionIsland(preferredKind ?? this.vehicleKind);
       this.relicMission.group.visible = false;
     } else {
       this.relicMission.group.visible = Boolean(this.config.layers.landsBeyond) && this.vehicleActive;
@@ -2855,6 +3034,7 @@ export class PolarSceneController {
     this.landsBeyondBuilt.dispose();
     this.relicMission.dispose();
     this.adventure.dispose();
+    this.deceptionLandmark.dispose();
     this.aeWorldBuilt.dispose();
     for (const p of this.southFlipPortals) {
       p.group.traverse((obj) => {

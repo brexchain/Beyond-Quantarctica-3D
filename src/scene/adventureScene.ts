@@ -113,7 +113,8 @@ interface ProjectileRuntime {
   damage: number;
   age: number;
   maxAge: number;
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
+  spinPart?: THREE.Object3D;
   trailDots: THREE.Mesh[];
   trailIdx: number;
 }
@@ -122,8 +123,15 @@ interface BurstRuntime {
   active: boolean;
   age: number;
   maxAge: number;
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  baseScale: number;
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  core: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
+  sparks: THREE.Mesh[];
+  sparkDirs: THREE.Vector3[];
+  sparkMat: THREE.MeshBasicMaterial;
 }
 
 interface DynamicLoot {
@@ -439,6 +447,9 @@ export class AdventureSceneController {
   private readonly bursts: BurstRuntime[] = [];
   private readonly dynamicLoot: DynamicLoot[] = [];
   private readonly crownMonument: THREE.Group;
+  private readonly shieldRippleMesh: THREE.Mesh;
+  private readonly shieldRippleMat: THREE.MeshBasicMaterial;
+  private shieldRippleTimer = 0;
 
   private readonly coinGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.028, 12);
   private readonly coinMat = new THREE.MeshStandardMaterial({
@@ -478,6 +489,21 @@ export class AdventureSceneController {
     this.crownMonument.position.set(UNION_GLACIER_X, 0.2, UNION_GLACIER_Z);
     this.crownMonument.visible = this.save.adventureCompleted;
     this.southGroup.add(this.crownMonument);
+
+    this.shieldRippleMat = new THREE.MeshBasicMaterial({
+      color: 0xf472b6,
+      wireframe: true,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.shieldRippleMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.18, 1),
+      this.shieldRippleMat
+    );
+    this.shieldRippleMesh.visible = false;
+    this.fxGroup.add(this.shieldRippleMesh);
 
     this.setVisible(false);
   }
@@ -638,13 +664,55 @@ export class AdventureSceneController {
     });
   }
 
+  private buildFantasyCrystalDart(): { group: THREE.Group; spinPart: THREE.Object3D } {
+    const g = new THREE.Group();
+    const spinPart = new THREE.Group();
+
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0xf472b6,
+      emissive: 0xe11d48,
+      emissiveIntensity: 1.4,
+      roughness: 0.15,
+      metalness: 0.45,
+      flatShading: true,
+    });
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), coreMat);
+    core.scale.set(0.62, 0.62, 2.3);
+    g.add(core);
+
+    const finMat = new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    for (let i = 0; i < 3; i++) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.068, 3), finMat);
+      fin.rotation.x = -Math.PI / 2;
+      const a = (i / 3) * Math.PI * 2;
+      fin.position.set(Math.cos(a) * 0.026, Math.sin(a) * 0.026, -0.024);
+      fin.rotation.z = a;
+      spinPart.add(fin);
+    }
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.046, 0.0045, 5, 4),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.85 })
+    );
+    halo.position.z = -0.008;
+    spinPart.add(halo);
+    g.add(spinPart);
+
+    return { group: g, spinPart };
+  }
+
   private populatePools(): void {
-    const laserGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.42, 6);
+    // Sleek laser needle scaled accurately to the nimble Twin Otter / Snowcat
+    const laserGeo = new THREE.CylinderGeometry(0.008, 0.015, 0.22, 6);
     laserGeo.rotateX(Math.PI / 2);
-    const missileGeo = new THREE.ConeGeometry(0.065, 0.28, 8);
+    const missileGeo = new THREE.ConeGeometry(0.036, 0.16, 6);
     missileGeo.rotateX(Math.PI / 2);
-    const orbGeo = new THREE.SphereGeometry(0.11, 10, 10);
-    const trailGeo = new THREE.SphereGeometry(0.055, 6, 6);
+    const trailGeo = new THREE.OctahedronGeometry(0.024, 0);
+    const dartTrailGeo = new THREE.OctahedronGeometry(0.016, 0);
 
     for (let i = 0; i < 48; i++) {
       const isMissileSlot = i >= 24 && i < 36;
@@ -654,30 +722,53 @@ export class AdventureSceneController {
         : isMissileSlot
           ? 'rainbow-missile'
           : 'laser';
-      const geo = isEnemyOrb ? orbGeo : isMissileSlot ? missileGeo : laserGeo;
-      const mat = new THREE.MeshBasicMaterial({
-        color: isEnemyOrb ? 0xfb7185 : isMissileSlot ? 0xffffff : 0x38bdf8,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.fxGroup.add(mesh);
 
+      let mesh: THREE.Object3D;
+      let spinPart: THREE.Object3D | undefined;
       const trailDots: THREE.Mesh[] = [];
-      if (isMissileSlot) {
-        for (let t = 0; t < 10; t++) {
+
+      if (isEnemyOrb) {
+        const dart = this.buildFantasyCrystalDart();
+        mesh = dart.group;
+        spinPart = dart.spinPart;
+        for (let t = 0; t < 4; t++) {
           const dm = new THREE.Mesh(
-            trailGeo,
+            dartTrailGeo,
             new THREE.MeshBasicMaterial({
-              color: SPECTRUM_HEX[t % SPECTRUM_HEX.length],
+              color: t % 2 === 0 ? 0xf472b6 : 0xfde047,
               transparent: true,
-              opacity: 0.78,
+              opacity: 0.72 - t * 0.14,
             })
           );
           dm.visible = false;
           this.fxGroup.add(dm);
           trailDots.push(dm);
         }
+      } else {
+        const geo = isMissileSlot ? missileGeo : laserGeo;
+        const mat = new THREE.MeshBasicMaterial({
+          color: isMissileSlot ? 0xffffff : 0x67e8f9,
+        });
+        mesh = new THREE.Mesh(geo, mat);
+        if (isMissileSlot) {
+          for (let t = 0; t < 10; t++) {
+            const dm = new THREE.Mesh(
+              trailGeo,
+              new THREE.MeshBasicMaterial({
+                color: SPECTRUM_HEX[t % SPECTRUM_HEX.length],
+                transparent: true,
+                opacity: 0.82,
+              })
+            );
+            dm.visible = false;
+            this.fxGroup.add(dm);
+            trailDots.push(dm);
+          }
+        }
       }
+
+      mesh.visible = false;
+      this.fxGroup.add(mesh);
 
       this.projectiles.push({
         active: false,
@@ -690,25 +781,79 @@ export class AdventureSceneController {
         age: 0,
         maxAge: 2.0,
         mesh,
+        spinPart,
         trailDots,
         trailIdx: 0,
       });
     }
 
-    const burstGeo = new THREE.RingGeometry(0.08, 0.24, 18);
-    burstGeo.rotateX(-Math.PI / 2);
+    // 3D Starburst impact effects (thin tilted shockwave ring + star flash + flying diamond sparks)
+    const ringGeo = new THREE.RingGeometry(0.065, 0.095, 16);
+    const coreGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const sparkGeo = new THREE.OctahedronGeometry(0.022, 0);
+    const sparkDirBases = [
+      new THREE.Vector3(1, 0.55, 0.35).normalize(),
+      new THREE.Vector3(-0.9, 0.45, -0.4).normalize(),
+      new THREE.Vector3(0.3, -0.35, 1).normalize(),
+      new THREE.Vector3(-0.35, 0.75, -0.85).normalize(),
+    ];
+
     for (let i = 0; i < 20; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+      const group = new THREE.Group();
+      const ringMat = new THREE.MeshBasicMaterial({
         color: 0xfbbf24,
         transparent: true,
         opacity: 0.9,
         side: THREE.DoubleSide,
         depthWrite: false,
+        blending: THREE.AdditiveBlending,
       });
-      const mesh = new THREE.Mesh(burstGeo, mat);
-      mesh.visible = false;
-      this.fxGroup.add(mesh);
-      this.bursts.push({ active: false, age: 0, maxAge: 0.55, mesh, mat });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.set(Math.PI * 0.35, i * 0.8, 0);
+      group.add(ring);
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const core = new THREE.Mesh(coreGeo, coreMat);
+      group.add(core);
+
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sparks: THREE.Mesh[] = [];
+      const sparkDirs: THREE.Vector3[] = [];
+      for (let s = 0; s < 4; s++) {
+        const sm = new THREE.Mesh(sparkGeo, sparkMat);
+        group.add(sm);
+        sparks.push(sm);
+        sparkDirs.push(sparkDirBases[s].clone());
+      }
+
+      group.visible = false;
+      this.fxGroup.add(group);
+      this.bursts.push({
+        active: false,
+        age: 0,
+        maxAge: 0.42,
+        baseScale: 1.0,
+        group,
+        ring,
+        ringMat,
+        core,
+        coreMat,
+        sparks,
+        sparkDirs,
+        sparkMat,
+      });
     }
 
     for (let i = 0; i < 36; i++) {
@@ -741,12 +886,24 @@ export class AdventureSceneController {
     if (!slot) return;
     slot.active = true;
     slot.age = 0;
-    slot.maxAge = 0.52;
-    slot.mat.color.setHex(colorHex);
-    slot.mat.opacity = 0.95;
-    slot.mesh.position.set(x, y, z);
-    slot.mesh.scale.setScalar(scale);
-    slot.mesh.visible = true;
+    slot.maxAge = 0.42;
+    slot.baseScale = scale;
+    slot.ringMat.color.setHex(colorHex);
+    slot.ringMat.opacity = 0.92;
+    slot.coreMat.color.setHex(0xffffff);
+    slot.coreMat.opacity = 0.95;
+    slot.sparkMat.color.setHex(colorHex);
+    slot.sparkMat.opacity = 0.95;
+    slot.group.position.set(x, y, z);
+    slot.group.rotation.set(Math.random() * 0.6, Math.random() * Math.PI * 2, 0);
+    slot.group.scale.setScalar(scale);
+    slot.ring.scale.setScalar(0.5);
+    slot.core.scale.setScalar(1.0);
+    for (const sm of slot.sparks) {
+      sm.position.set(0, 0, 0);
+      sm.scale.setScalar(1.0);
+    }
+    slot.group.visible = true;
   }
 
   private spawnLootShower(
@@ -848,10 +1005,14 @@ export class AdventureSceneController {
       slot.maxAge = 1.15;
       slot.damage = Math.ceil(dmg * 0.65);
       slot.targetEnemyId = null;
+      // Spawn laser bolt so its tail starts cleanly at the Twin Otter wingtip / Snowcat headlight
+      const muzzleFwd = isAircraft ? 0.21 : 0.19;
+      const muzzleSide = isAircraft ? 0.088 : 0.056;
+      const muzzleUp = isAircraft ? 0.012 : 0.048;
       slot.pos.set(
-        origin.x + fwdX * 0.28 + rightX * s * (isAircraft ? 0.24 : 0.11),
-        origin.y + (isAircraft ? 0.02 : 0.09),
-        origin.z + fwdZ * 0.28 + rightZ * s * (isAircraft ? 0.24 : 0.11)
+        origin.x + fwdX * muzzleFwd + rightX * s * muzzleSide,
+        origin.y + muzzleUp,
+        origin.z + fwdZ * muzzleFwd + rightZ * s * muzzleSide
       );
       slot.vel.set(bestDirX * speed, bestDirY * speed, bestDirZ * speed);
       slot.mesh.position.copy(slot.pos);
@@ -886,19 +1047,27 @@ export class AdventureSceneController {
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
 
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
     for (let i = 0; i < targets.length; i++) {
       const slot = this.projectiles.find((p) => !p.active && p.kind === 'rainbow-missile');
       if (!slot) break;
-      const spread = (i - (targets.length - 1) * 0.5) * 0.35;
+      const sideSign = i % 2 === 0 ? -1 : 1;
+      const spread = (i - (targets.length - 1) * 0.5) * 0.28;
       slot.active = true;
       slot.side = side;
       slot.age = 0;
       slot.maxAge = 3.2;
       slot.damage = dmg;
       slot.targetEnemyId = targets[i];
-      slot.pos.set(origin.x + fwdX * 0.22, origin.y + 0.22, origin.z + fwdZ * 0.22);
+      slot.pos.set(
+        origin.x + fwdX * 0.16 + rightX * sideSign * 0.072,
+        origin.y + 0.01,
+        origin.z + fwdZ * 0.16 + rightZ * sideSign * 0.072
+      );
       const ang = yaw + spread;
-      slot.vel.set(Math.sin(ang) * 7.8, 1.45, Math.cos(ang) * 7.8);
+      slot.vel.set(Math.sin(ang) * 7.8, 0.9, Math.cos(ang) * 7.8);
       slot.mesh.position.copy(slot.pos);
       slot.mesh.visible = true;
       slot.trailIdx = 0;
@@ -912,7 +1081,7 @@ export class AdventureSceneController {
     if (launched > 0) {
       this.missileCooldown = Math.max(1.25, 2.5 - (this.save.upgrades.missile - 1) * 0.32);
       adventureAudio.playMissile();
-      this.spawnBurst(origin.x, origin.y + 0.16, origin.z, 0xf472b6, 0.75);
+      this.spawnBurst(origin.x + fwdX * 0.16, origin.y + 0.02, origin.z + fwdZ * 0.16, 0xf472b6, 0.32);
       return true;
     }
     return false;
@@ -1259,11 +1428,17 @@ export class AdventureSceneController {
           orb.age = 0;
           orb.maxAge = 2.6;
           orb.damage = 1;
-          orb.pos.set(e.x, e.y + 0.1, e.z);
+          orb.pos.set(e.x, e.y + 0.06, e.z);
           _tmpV1.set(vehiclePos.x - e.x, vehiclePos.y - e.y, vehiclePos.z - e.z).normalize();
-          orb.vel.copy(_tmpV1).multiplyScalar(e.isBoss ? 4.8 : 3.6);
+          orb.vel.copy(_tmpV1).multiplyScalar(e.isBoss ? 4.4 : 3.2);
           orb.mesh.position.copy(orb.pos);
+          orb.mesh.lookAt(_tmpV2.copy(orb.pos).add(orb.vel));
           orb.mesh.visible = true;
+          orb.trailIdx = 0;
+          for (const d of orb.trailDots) {
+            d.position.copy(orb.pos);
+            d.visible = false;
+          }
         }
       }
 
@@ -1324,19 +1499,30 @@ export class AdventureSceneController {
 
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
-      if (p.kind !== 'enemy-orb') {
-        p.mesh.lookAt(_tmpV1.copy(p.pos).add(p.vel));
+      p.mesh.lookAt(_tmpV1.copy(p.pos).add(p.vel));
+      if (p.kind === 'enemy-orb') {
+        if (p.spinPart) {
+          p.spinPart.rotation.z += dt * 11.5;
+        }
+        if (p.trailDots.length > 0 && Math.floor(p.age * 35) !== Math.floor((p.age - dt) * 35)) {
+          const td = p.trailDots[p.trailIdx % p.trailDots.length];
+          td.position.copy(p.pos);
+          td.visible = true;
+          p.trailIdx++;
+        }
       }
 
       if (p.kind === 'enemy-orb') {
-        if (this.invulnTimer <= 0 && p.pos.distanceTo(vehiclePos) < 0.55) {
+        if (this.invulnTimer <= 0 && p.pos.distanceTo(vehiclePos) < 0.28) {
           p.active = false;
           p.mesh.visible = false;
+          for (const d of p.trailDots) d.visible = false;
           this.hearts = Math.max(0, this.hearts - 1);
           this.invulnTimer = 1.6;
+          this.shieldRippleTimer = 0.45;
           playerHit = true;
           adventureAudio.playPlayerHit();
-          this.spawnBurst(vehiclePos.x, vehiclePos.y, vehiclePos.z, 0xfb7185, 0.9);
+          this.spawnBurst(vehiclePos.x, vehiclePos.y, vehiclePos.z, 0xf472b6, 0.72);
           if (this.hearts <= 0) {
             this.hearts = getMaxHearts(this.save.upgrades.shield);
             respawnAtBase = true;
@@ -1362,7 +1548,7 @@ export class AdventureSceneController {
             e.y,
             e.z,
             p.kind === 'rainbow-missile' ? 0xf472b6 : 0x38bdf8,
-            p.kind === 'rainbow-missile' ? 1.1 : 0.55
+            p.kind === 'rainbow-missile' ? 1.0 : 0.55
           );
           if (e.hp <= 0) {
             e.alive = false;
@@ -1394,18 +1580,40 @@ export class AdventureSceneController {
       }
     }
 
-    // 5. Bursts
+    // 5. 3D Starburst Impact Bursts
     for (const b of this.bursts) {
       if (!b.active) continue;
       b.age += dt;
       if (b.age >= b.maxAge) {
         b.active = false;
-        b.mesh.visible = false;
+        b.group.visible = false;
         continue;
       }
       const k = b.age / b.maxAge;
-      b.mesh.scale.setScalar(0.5 + k * 2.2);
-      b.mat.opacity = 1 - k;
+      const easeOut = 1 - (1 - k) * (1 - k);
+      b.ring.scale.setScalar(0.5 + easeOut * 2.1);
+      b.ringMat.opacity = (1 - k) * 0.9;
+      b.core.scale.setScalar((1 - easeOut) * 1.4);
+      b.core.rotation.y += dt * 10;
+      b.coreMat.opacity = 1 - k;
+      b.sparkMat.opacity = Math.max(0, 1 - k * 1.15);
+      for (let s = 0; s < b.sparks.length; s++) {
+        b.sparks[s].position.copy(b.sparkDirs[s]).multiplyScalar(easeOut * 0.34);
+        b.sparks[s].scale.setScalar(Math.max(0.1, 1 - k));
+      }
+    }
+
+    // Player Shield Hit Ripple animation
+    if (this.shieldRippleTimer > 0) {
+      this.shieldRippleTimer = Math.max(0, this.shieldRippleTimer - dt);
+      const frac = 1 - this.shieldRippleTimer / 0.45;
+      this.shieldRippleMesh.visible = true;
+      this.shieldRippleMesh.position.copy(vehiclePos);
+      this.shieldRippleMesh.rotation.y = timeSec * 5.0;
+      this.shieldRippleMesh.scale.setScalar(0.75 + frac * 1.15);
+      this.shieldRippleMat.opacity = Math.sin(frac * Math.PI) * 0.85;
+    } else {
+      this.shieldRippleMesh.visible = false;
     }
 
     // Crown Monument gentle rotation

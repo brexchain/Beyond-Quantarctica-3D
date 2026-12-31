@@ -8,6 +8,14 @@ import { LANDS_BEYOND_FEATURES, OUTER_WORLD_CONFIG } from './landsBeyondData';
 import { DEG2RAD, latLonToXZ } from './polarMath';
 import { UNION_GLACIER_X, UNION_GLACIER_Z } from './relicMissionData';
 
+export const DECEPTION_ISLAND_LAT = -62.976;
+export const DECEPTION_ISLAND_LON = -60.675;
+export const [DECEPTION_ISLAND_X, DECEPTION_ISLAND_Z] = latLonToXZ(
+  DECEPTION_ISLAND_LAT,
+  DECEPTION_ISLAND_LON
+);
+export const [SOUTH_AMERICA_X, SOUTH_AMERICA_Z] = latLonToXZ(-54.8, -68.3);
+
 export type AdventureSide = 'south' | 'north';
 
 export type EnemyKind =
@@ -381,8 +389,8 @@ export const STORY_CHAPTERS: StoryChapter[] = [
     index: 0,
     title: 'Chapter 1: The Broken Crown',
     speaker: 'Captain Aurora',
-    text: 'The Rainbow Crown shattered across both sides of the world! Grab the gold coins ahead, pop the Frost Beetles with Space (laser) or E (rainbow missiles), and claim the Crimson Shard.',
-    goalSummary: 'Collect the Union Crimson Shard near Union Glacier.',
+    text: 'Welcome to Deception Island! Fly your Twin Otter or drive your Snowcat past the South Shetland stations, scoop the gold coins across Drake Passage, pop Frost Beetles with Space (laser) or E (rainbow missiles), and claim the Crimson Shard.',
+    goalSummary: 'Explore Deception Island & claim the Crimson Shard.',
     preferredSide: 'south',
     targetX: UNION_GLACIER_X + 1.85,
     targetZ: UNION_GLACIER_Z - 1.1,
@@ -445,6 +453,30 @@ export const STORY_CHAPTERS: StoryChapter[] = [
 export const COIN_SPAWNS: CoinSpawn[] = (() => {
   const coins: CoinSpawn[] = [];
   let idx = 0;
+
+  // Trail 0: Deception Island caldera loop -> South Shetland Islands -> Drake Passage
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    coins.push({
+      id: `c-dec-${idx++}`,
+      side: 'south',
+      x: DECEPTION_ISLAND_X + Math.cos(a) * 0.42,
+      z: DECEPTION_ISLAND_Z + Math.sin(a) * 0.42,
+      altOffset: 0.14,
+      value: 5,
+    });
+  }
+  for (let i = 1; i <= 5; i++) {
+    const t = i / 6;
+    coins.push({
+      id: `c-drake-${idx++}`,
+      side: 'south',
+      x: DECEPTION_ISLAND_X + (SOUTH_AMERICA_X - DECEPTION_ISLAND_X) * t * 0.72,
+      z: DECEPTION_ISLAND_Z + (SOUTH_AMERICA_Z - DECEPTION_ISLAND_Z) * t * 0.72,
+      altOffset: 0.15,
+      value: 5,
+    });
+  }
 
   // Trail 1: Union Glacier -> Crimson Shard
   for (let i = 1; i <= 6; i++) {
@@ -552,7 +584,21 @@ export const ENEMY_SPAWNS: EnemySpawn[] = (() => {
   const [ketEx, ketEz] = lbXZ('kether', -8, 0.0);
 
   return [
-    // South: Antarctica Starter Patrols (friendly, easy for 10-year-olds!)
+    // South: Deception Island & Antarctica Starter Patrols (friendly, easy for 10-year-olds!)
+    {
+      id: 'e-drone-deception',
+      name: 'Drake Breeze Drone',
+      side: 'south',
+      kind: 'drone',
+      x: DECEPTION_ISLAND_X - 0.85,
+      z: DECEPTION_ISLAND_Z - 0.12,
+      altOffset: 0.22,
+      patrolRadius: 0.45,
+      patrolSpeed: 0.65,
+      hp: 32,
+      rewardCoins: 15,
+      rewardGems: 1,
+    },
     {
       id: 'e-beetle-1',
       name: 'Frost Beetle',

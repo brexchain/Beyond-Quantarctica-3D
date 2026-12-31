@@ -1401,6 +1401,9 @@ export const PLACE_LABELS: PlaceLabel[] = [
   { id: 'amundsen', text: 'AMUNDSEN SEA', lat: -69.5, lon: -108.0, tier: 'sea' },
   { id: 'bellings', text: 'BELLINGSHAUSEN SEA', lat: -67.0, lon: -82.0, tier: 'sea' },
   { id: 'drake', text: 'DRAKE PASSAGE', lat: -58.5, lon: -66.0, tier: 'sea' },
+  { id: 'south-shetlands', text: 'SOUTH SHETLAND ISLANDS', lat: -62.2, lon: -59.2, tier: 'region' },
+  { id: 'deception-island', text: 'Deception Island', lat: -62.976, lon: -60.675, tier: 'feature' },
+  { id: 'tierra-del-fuego', text: 'TIERRA DEL FUEGO · S. AMERICA', lat: -54.7, lon: -68.4, tier: 'continent' },
 ];
 
 /**
