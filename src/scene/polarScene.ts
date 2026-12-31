@@ -139,6 +139,7 @@ export interface PolarSceneCallbacks {
   onDiskSideChange?: (side: 'south' | 'north') => void;
   onAeOrbitalTick?: (utcHour: number) => void;
   onAdventureTelemetry?: (hud: AdventureHudState, reticles: ProjectedEnemyReticle[]) => void;
+  onLoadProgress?: (pct: number, stage: string) => void;
   onContextLost?: () => void;
 }
 
@@ -217,7 +218,7 @@ export class PolarSceneController {
   private readonly flipPivot: THREE.Group;
   private readonly southWorldGroup: THREE.Group;
   private readonly northWorldGroup: THREE.Group;
-  private readonly aeWorldBuilt: AeWorldBuilt;
+  private aeWorldBuilt: AeWorldBuilt | null = null;
   private readonly southFlipPortals: Array<{
     id: string;
     label: string;
@@ -474,8 +475,8 @@ export class PolarSceneController {
     this.northWorldGroup.visible = false;
     this.flipPivot.add(this.northWorldGroup);
 
-    this.aeWorldBuilt = buildAeWorldGroup(this.maxAnisotropy);
-    this.northWorldGroup.add(this.aeWorldBuilt.group);
+    // North-Polar AE World is lazy-built on first flip to dramatically speed up initial load.
+    this.callbacks.onLoadProgress?.(34, 'Sculpting Antarctic terrain & bathymetry…');
 
     const shadowTex = createContactShadowTexture();
     const shadowPlane = new THREE.Mesh(
@@ -506,6 +507,7 @@ export class PolarSceneController {
     this.africaGroup = buildAfricaContextGroup(this.maxAnisotropy);
     this.southWorldGroup.add(this.africaGroup);
 
+    this.callbacks.onLoadProgress?.(62, 'Building outer oceans, islands & portals…');
     this.landsBeyondBuilt = buildLandsBeyondGroup(this.maxAnisotropy);
     this.southWorldGroup.add(this.landsBeyondBuilt.group);
     if (initialConfig.layers.landsBeyond && this.scene.fog instanceof THREE.FogExp2) {
@@ -931,6 +933,7 @@ export class PolarSceneController {
       this.projectedStations.push({ id: st.id, x: 0, y: 0, visible: false });
     }
 
+    this.callbacks.onLoadProgress?.(86, 'Preparing Deception Island & shaders…');
     this.applyConfig(this.config);
     this.bindEvents();
 
@@ -938,8 +941,17 @@ export class PolarSceneController {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    this.callbacks.onLoadProgress?.(100, 'Ready for takeoff at Deception Island!');
     this.lastTs = performance.now();
     this.tick();
+  }
+
+  private ensureAeWorld(): AeWorldBuilt {
+    if (!this.aeWorldBuilt) {
+      this.aeWorldBuilt = buildAeWorldGroup(this.maxAnisotropy);
+      this.northWorldGroup.add(this.aeWorldBuilt.group);
+    }
+    return this.aeWorldBuilt;
   }
 
   private addStarfield(): void {
@@ -1162,20 +1174,7 @@ export class PolarSceneController {
     if (key === this.lastTexKey) return;
     this.lastTexKey = key;
 
-    const nextIceTex = createSurfaceTexture(
-      this.grid,
-      this.config.baseMode,
-      false,
-      this.config.month,
-      contoursOn,
-      this.maxAnisotropy,
-      this.liveWeather
-    );
-    if (this.activeIceTex) this.activeIceTex.dispose();
-    this.activeIceTex = nextIceTex;
-    this.iceMat.map = nextIceTex;
-    this.iceMat.needsUpdate = true;
-
+    // Ensure Bedrock texture exists when needed (and reuse it directly in bedrock mode to avoid double CPU bake!)
     if (!this.activeBedrockTex || this.lastContours !== contoursOn) {
       this.lastContours = contoursOn;
       const nextBedTex = createSurfaceTexture(
@@ -1186,11 +1185,39 @@ export class PolarSceneController {
         contoursOn,
         this.maxAnisotropy
       );
-      if (this.activeBedrockTex) this.activeBedrockTex.dispose();
+      if (this.activeBedrockTex && this.activeBedrockTex !== this.activeIceTex) {
+        this.activeBedrockTex.dispose();
+      }
       this.activeBedrockTex = nextBedTex;
       this.bedrockMat.map = nextBedTex;
       this.bedrockMat.needsUpdate = true;
     }
+
+    if (this.config.baseMode === 'bedrock') {
+      if (this.activeIceTex && this.activeIceTex !== this.activeBedrockTex) {
+        this.activeIceTex.dispose();
+      }
+      this.activeIceTex = this.activeBedrockTex;
+      this.iceMat.map = this.activeBedrockTex;
+      this.iceMat.needsUpdate = true;
+      return;
+    }
+
+    const nextIceTex = createSurfaceTexture(
+      this.grid,
+      this.config.baseMode,
+      false,
+      this.config.month,
+      contoursOn,
+      this.maxAnisotropy,
+      this.liveWeather
+    );
+    if (this.activeIceTex && this.activeIceTex !== this.activeBedrockTex) {
+      this.activeIceTex.dispose();
+    }
+    this.activeIceTex = nextIceTex;
+    this.iceMat.map = nextIceTex;
+    this.iceMat.needsUpdate = true;
   }
 
   private refreshSeaIceTexture(): void {
@@ -1565,7 +1592,7 @@ export class PolarSceneController {
     outerRegionName: string | null;
   } {
     if (this.diskSide === 'north') {
-      const ae = this.aeWorldBuilt.sampleHeight(x, z);
+      const ae = this.ensureAeWorld().sampleHeight(x, z);
       return {
         y: ae.worldY,
         zone: ae.isOcean ? 'Ocean' : ae.elevM > 3200 ? 'Alpine Peaks' : 'Continent',
@@ -2179,7 +2206,7 @@ export class PolarSceneController {
     // Check portal clicks first on whichever side is active
     this.raycaster.layers.set(0);
     this.raycaster.setFromCamera(_vec2, this.camera);
-    if (this.diskSide === 'north') {
+    if (this.diskSide === 'north' && this.aeWorldBuilt) {
       const pHits = this.raycaster.intersectObjects(this.aeWorldBuilt.clickableMeshes, false);
       if (pHits.length > 0) {
         this.triggerFlip('south');
@@ -2634,14 +2661,16 @@ export class PolarSceneController {
           this.callbacks.onAeOrbitalTick?.(this.aeUtcHour);
         }
       }
-      this.aeWorldBuilt.update(
-        this.simTime,
-        dt,
-        this.aeDayOfYear,
-        this.aeUtcHour,
-        this.aeShowTerminator,
-        this.aeShowSunMoon
-      );
+      if (this.aeWorldBuilt) {
+        this.aeWorldBuilt.update(
+          this.simTime,
+          dt,
+          this.aeDayOfYear,
+          this.aeUtcHour,
+          this.aeShowTerminator,
+          this.aeShowSunMoon
+        );
+      }
     }
 
     if (this.config.layers.landsBeyond && this.southWorldGroup.visible) {
@@ -2791,7 +2820,7 @@ export class PolarSceneController {
         isAircraft: this.vehicleKind === 'twin-otter' && this.aircraftAlt > 0.08,
         sampleSurfaceY: (side, sx, sz) => {
           if (side === 'north') {
-            return this.aeWorldBuilt.sampleHeight(sx, sz).worldY;
+            return this.aeWorldBuilt ? this.aeWorldBuilt.sampleHeight(sx, sz).worldY : 0;
           }
           const prevSide = this.diskSide;
           this.diskSide = 'south';
@@ -2926,6 +2955,7 @@ export class PolarSceneController {
     this.callbacks.onHoverProbe(null);
 
     if (dest === 'north') {
+      this.ensureAeWorld();
       const aePortal =
         AE_RETURN_PORTALS.find((p) => p.id === targetAePortalId) ?? AE_RETURN_PORTALS[2];
       const [px, pz] = aeLatLonToXZ(aePortal.lat, aePortal.lon);
@@ -3035,7 +3065,7 @@ export class PolarSceneController {
     this.relicMission.dispose();
     this.adventure.dispose();
     this.deceptionLandmark.dispose();
-    this.aeWorldBuilt.dispose();
+    this.aeWorldBuilt?.dispose();
     for (const p of this.southFlipPortals) {
       p.group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
@@ -3046,7 +3076,9 @@ export class PolarSceneController {
       });
     }
     this.currentSystem.dispose();
-    this.activeIceTex?.dispose();
+    if (this.activeIceTex && this.activeIceTex !== this.activeBedrockTex) {
+      this.activeIceTex.dispose();
+    }
     this.activeBedrockTex?.dispose();
     this.activeSeaIceTex?.dispose();
     this.iceWireMat.dispose();

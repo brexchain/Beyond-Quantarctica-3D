@@ -311,7 +311,7 @@ function createSoftGlowTexture(): THREE.CanvasTexture {
 
 /** Bake a 1024x1024 ocean bathymetry shelf mask so shorelines glow turquoise */
 function createShelfMaskTexture(maxAnisotropy: number): THREE.DataTexture {
-  const size = 512;
+  const size = 256;
   const data = new Uint8Array(size * size * 4);
   const maxR = OUTER_WORLD_CONFIG.oceanOuterR;
   for (let iy = 0; iy < size; iy++) {

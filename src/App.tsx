@@ -34,6 +34,7 @@ import { AdventureVehicleModal } from './components/AdventureVehicleModal';
 import { ControlDock } from './components/ControlDock';
 import { ExitGameModal } from './components/ExitGameModal';
 import { LandsBeyondModal } from './components/LandsBeyondModal';
+import { LoadingSplash } from './components/LoadingSplash';
 import { FpvCockpitOverlay } from './components/FpvCockpitOverlay';
 import { GlassGlobeView } from './components/GlassGlobeView';
 import { InspectorCard } from './components/InspectorCard';
@@ -272,6 +273,9 @@ export default function App() {
   const [adventureHud, setAdventureHud] = useState<AdventureHudState | null>(null);
   const [enemyReticles, setEnemyReticles] = useState<ProjectedEnemyReticle[]>([]);
   const [exitMenuOpen, setExitMenuOpen] = useState<boolean>(false);
+  const [sceneLoading, setSceneLoading] = useState<boolean>(true);
+  const [loadProgress, setLoadProgress] = useState<number>(14);
+  const [loadStage, setLoadStage] = useState<string>('Initializing WebGL Polar Engine…');
   const adventureActiveRef = useRef<boolean>(false);
   const hasBootstrappedDeceptionRef = useRef<boolean>(false);
   const latestConfigRef = useRef<SceneConfig>(INITIAL_CONFIG);
@@ -434,41 +438,71 @@ export default function App() {
     const container = mountRef.current;
     if (!container) return;
 
-    const controller = new PolarSceneController(container, latestConfigRef.current, {
-      onHoverProbe: (reading) => setProbe(reading),
-      onSelectFeature: (feat) => setSelectedFeature(feat),
-      onLabelsProject: handleLabelsProject,
-      onLiveCameraCancelled: () =>
-        setConfig((prev) => (prev.liveCamera === 'manual' ? prev : { ...prev, liveCamera: 'manual' })),
-      onVehicleTelemetry: (tel) => setVehicle(tel),
-      onVehicleCameraCancelled: () =>
-        setConfig((prev) =>
-          prev.liveCamera === 'vehicle-chase' ? { ...prev, liveCamera: 'manual' } : prev
-        ),
-      onWildlifeIncident: (incident) => setWildlifeCitation(incident),
-      onSelectLandsBeyond: (fid) => {
-        setSelectedLandsBeyondId(fid);
-        setIsLandsBeyondOpen(true);
-      },
-      onDiskSideChange: (side) => setDiskSide(side),
-      onAeOrbitalTick: (hour) => setAeUtcHour(hour),
-      onAdventureTelemetry: (hud, reticles) => {
-        setAdventureHud(hud);
-        setEnemyReticles(reticles);
-      },
-      onContextLost: () => setContextLost(true),
+    let cancelled = false;
+    let rafId = 0;
+    let timerId = 0;
+    let hideTimerId = 0;
+
+    setSceneLoading(true);
+    setLoadProgress(16);
+    setLoadStage('Initializing Antarctic Polar Engine…');
+
+    // Yield one painted frame so LoadingSplash (goal, controls & tips) renders immediately before WebGL build.
+    rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        const controller = new PolarSceneController(container, latestConfigRef.current, {
+          onHoverProbe: (reading) => setProbe(reading),
+          onSelectFeature: (feat) => setSelectedFeature(feat),
+          onLabelsProject: handleLabelsProject,
+          onLiveCameraCancelled: () =>
+            setConfig((prev) =>
+              prev.liveCamera === 'manual' ? prev : { ...prev, liveCamera: 'manual' }
+            ),
+          onVehicleTelemetry: (tel) => setVehicle(tel),
+          onVehicleCameraCancelled: () =>
+            setConfig((prev) =>
+              prev.liveCamera === 'vehicle-chase' ? { ...prev, liveCamera: 'manual' } : prev
+            ),
+          onWildlifeIncident: (incident) => setWildlifeCitation(incident),
+          onSelectLandsBeyond: (fid) => {
+            setSelectedLandsBeyondId(fid);
+            setIsLandsBeyondOpen(true);
+          },
+          onDiskSideChange: (side) => setDiskSide(side),
+          onAeOrbitalTick: (hour) => setAeUtcHour(hour),
+          onAdventureTelemetry: (hud, reticles) => {
+            setAdventureHud(hud);
+            setEnemyReticles(reticles);
+          },
+          onLoadProgress: (pct, stage) => {
+            setLoadProgress(pct);
+            setLoadStage(stage);
+          },
+          onContextLost: () => setContextLost(true),
+        });
+        controllerRef.current = controller;
+        if (Object.keys(weatherByStation).length > 0) {
+          controller.setLiveWeather(weatherByStation);
+        }
+        if (!hasBootstrappedDeceptionRef.current) {
+          hasBootstrappedDeceptionRef.current = true;
+          controller.spawnAtDeceptionIsland('twin-otter');
+        }
+        setLoadProgress(100);
+        setLoadStage('Ready at Deception Island!');
+        hideTimerId = window.setTimeout(() => {
+          if (!cancelled) setSceneLoading(false);
+        }, 320);
+      }, 16);
     });
-    controllerRef.current = controller;
-    if (Object.keys(weatherByStation).length > 0) {
-      controller.setLiveWeather(weatherByStation);
-    }
-    if (!hasBootstrappedDeceptionRef.current) {
-      hasBootstrappedDeceptionRef.current = true;
-      controller.spawnAtDeceptionIsland('twin-otter');
-    }
 
     return () => {
-      controller.dispose();
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      window.clearTimeout(hideTimerId);
+      controllerRef.current?.dispose();
       controllerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1919,6 +1953,9 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+      {viewMode === 'atlas' && (
+        <LoadingSplash visible={sceneLoading} progress={loadProgress} stage={loadStage} />
       )}
     </main>
   );

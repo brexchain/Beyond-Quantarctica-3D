@@ -111,7 +111,7 @@ function rgbMix(
  * crisp baked directional hillshade matching our scene's relief lighting.
  */
 function createAeAlbedoTexture(grid: AeTerrainGrid, maxAnisotropy: number): THREE.DataTexture {
-  const size = 1024;
+  const size = 768;
   const data = new Uint8Array(size * size * 4);
   const eps = (R_AE * 2) / grid.res;
 

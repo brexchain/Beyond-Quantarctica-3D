@@ -337,7 +337,7 @@ function drawAePolygon(ctx: CanvasRenderingContext2D, pts: Array<[number, number
  * blur slightly for realistic continental shelves, and combine with tectonic
  * mountain belts & ocean trenches.
  */
-export function buildAeTerrainGrid(res = 384): AeTerrainGrid {
+export function buildAeTerrainGrid(res = 288): AeTerrainGrid {
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = res;
   maskCanvas.height = res;

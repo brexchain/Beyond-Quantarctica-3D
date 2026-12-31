@@ -8,7 +8,7 @@ import {
 import { R_DISC, clamp, fbm2D, lerp, ridgedNoise2D, smoothstep } from '../data/polarMath';
 import type { BaseMapMode, StationWeather } from '../types';
 
-export const GRID_RES = 360;
+export const GRID_RES = 256;
 
 export interface CachedTerrainGrid {
   res: number;
@@ -490,7 +490,7 @@ export function createSeaIceTexture(
 }
 
 export function createBezelDialTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 2048;
+  const size = 1024;
   const cx = size / 2;
   const cy = size / 2;
   const canvas = document.createElement('canvas');
@@ -511,19 +511,19 @@ export function createBezelDialTexture(maxAnisotropy: number): THREE.CanvasTextu
   ctx.fill();
 
   ctx.strokeStyle = 'rgba(148, 197, 232, 0.35)';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.418, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.strokeStyle = 'rgba(196, 164, 114, 0.42)';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.456, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.491, 0, Math.PI * 2);
   ctx.stroke();
@@ -540,7 +540,7 @@ export function createBezelDialTexture(maxAnisotropy: number): THREE.CanvasTextu
       : isMid
         ? 'rgba(148, 197, 232, 0.52)'
         : 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = isMajor ? 3.5 : isMid ? 2 : 1.2;
+    ctx.lineWidth = isMajor ? 1.8 : isMid ? 1.1 : 0.7;
 
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(rad) * rIn, cy + Math.sin(rad) * rIn);
@@ -558,7 +558,7 @@ export function createBezelDialTexture(maxAnisotropy: number): THREE.CanvasTextu
       const lr = size * 0.468;
       ctx.translate(cx + Math.cos(rad) * lr, cy + Math.sin(rad) * lr);
       ctx.rotate(rad + Math.PI / 2);
-      ctx.font = '600 28px "IBM Plex Mono", monospace';
+      ctx.font = '600 14px "IBM Plex Mono", monospace';
       ctx.fillStyle = deg === 0 || deg === 180 ? '#f0d5a4' : '#cbd5e1';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -583,7 +583,7 @@ export function createBezelDialTexture(maxAnisotropy: number): THREE.CanvasTextu
     const lr = size * 0.486;
     ctx.translate(cx + Math.cos(rad) * lr, cy + Math.sin(rad) * lr);
     ctx.rotate(rad + Math.PI / 2);
-    ctx.font = '500 18px "Plus Jakarta Sans", sans-serif';
+    ctx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
     ctx.fillStyle = 'rgba(148, 184, 212, 0.72)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
